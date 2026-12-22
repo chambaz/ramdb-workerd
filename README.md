@@ -1,17 +1,23 @@
 # RamDB for workerd
 
-This repo shows how to store JSON objects in [RamDB](https://github.com/thruputchain/ramdb)
-from a TypeScript Worker. The Worker runs on stock workerd. A Rust process
-called `objectd` handles storage. The launcher starts both on your machine.
+This service binding lets a Worker update JSON records in
+[RamDB](https://github.com/thruputchain/ramdb) on stock workerd. It's
+useful when many requests update small records at the same time and
+the data fits in memory.
 
-The [example](app/worker.ts) keeps a counter for each URL. `POST /blue`
-increments one counter. `GET /blue` reads it.
+Your handler updates one record per call. The SDK runs updates to the
+same record in order within a Worker instance. Updates to different
+records can proceed independently and **share one durable commit**.
+Each caller gets its own result after the write is durable.
 
-You could use a Durable Object per counter. Here the Worker calls
-`objectd` through a private service binding, `STORE`. All the counters
-share one database. If requests to increment `/blue` and `/green` arrive
-at the same time, RamDB can save both updates in one commit. Each caller
-waits for the local archive or the configured bucket to confirm the write.
+In the [counter example](app/worker.ts), `POST /blue` increments one
+counter and `GET /blue` reads it. In [ten local runs](docs/binding.md#reproduce-the-commit-count),
+120 increments across 12 counters took **21 to 28 commits** per run.
+The application didn't have to build batches or set a flush interval.
+
+The launcher starts workerd and a Rust process called `objectd`. The
+Worker calls `objectd` through a private service binding, `STORE`.
+All the counters share one RamDB database.
 
 ```ts
 import { objects } from "@ramdb/runtime";
