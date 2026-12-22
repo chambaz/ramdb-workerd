@@ -5,18 +5,22 @@ HTTP → stock workerd → STORE (Unix socket) → objectd → RamDB
                                                  ↳ directory or S3
 ```
 
-The Worker owns the rules. The [SDK](../runtime/objects.ts) orders updates
-to the same ID within a loaded module. It reads the current version and
-runs synchronous callbacks on independent drafts in order. If three
-increments arrive together, callers can get 1, 2 and 3 from a single
-conditional write of 3. A reader can see 0 or 3 during that publication.
+Suppose `/blue` starts at zero and three clients increment it at once.
+The [SDK](../runtime/objects.ts) can read the counter once, run the three
+callbacks in order and write 3. Each callback gets a private copy with
+the previous callback's changes. The callers get 1, 2 and 3. A separate
+reader sees 0 before that write or 3 after it.
 
-The [owner](../runtime/src/service.rs) takes up to 32 ready operations at a
-time. Each replacement must match its version. Two replacements for the same
-ID cannot both win against the same base. The owner writes accepted edits
-together, then releases replies. Readers in that group get the published
-state at entry. A full queue can reject requests. One hot ID can still
-affect other IDs sharing the pool.
+That ordering applies within one loaded SDK module. If another isolate
+changes the same record first, the version check fails. The SDK can run
+the callbacks once more on the new value.
+
+Meanwhile a fourth client might increment `/green`. The [Rust service](../runtime/src/service.rs)
+takes up to 32 ready requests at a time. It can put the changes to
+`/blue` and `/green` in one commit. It checks each record's version and
+rejects a second replacement for the same ID in that group. Reads in the
+group see the state at the start of the group. All replies wait until
+the accepted changes are saved.
 
 ## What can I put in a callback?
 
@@ -31,20 +35,25 @@ affect other IDs sharing the pool.
   can count twice. For a retryable command, store a request ID and its result
   in the same object and define how long receipts stay valid.
 
-The SDK admits 32 updates per ID and 1,024 per module. Separate isolates
-can conflict. A binding can replace any record in its pool, so the app must
-check authorization before calling it. This sample exposes only a counter.
+The SDK allows 32 outstanding updates per ID and 1,024 per module.
+A busy counter can delay other counters. A full queue can reject requests.
+The binding can replace any record in the database, so the Worker must
+check permissions before calling it.
 
-## What owns durability?
+## When is it safe to reply?
 
-[RamDB](https://github.com/thruputchain/ramdb) supplies the in-memory map,
-committed views, WAL and snapshots. The
-[archive crate](https://github.com/vmunix/ramdb-archiver) publishes them.
-The [adapter](../runtime/src/batch.rs) holds replies until publication
-succeeds. In bucket mode even a read-only group must confirm current
-ownership after admission. A fresh process restores from the bucket, then
-conditionally replaces HEAD to claim ownership. An older owner can still
-have a running process and an invalid claim.
+RamDB keeps the current records in memory and writes a log and snapshots
+to disk. The [archive crate](https://github.com/vmunix/ramdb-archiver)
+copies committed data to a directory or an S3-compatible bucket. The
+[service](../runtime/src/batch.rs) waits for that copy before confirming
+an update. In local mode both directories live on the same disk. Losing
+the disk can lose both copies.
+
+In bucket mode, one object in the bucket, `HEAD`, identifies the current
+writer and the latest published commit. A new server restores the database,
+then claims it by updating `HEAD` only if it hasn't changed. The old server
+can no longer publish a write. Even for a group of reads, the server checks
+that it still owns the database before sending replies.
 
 ## Reproduce the commit count
 

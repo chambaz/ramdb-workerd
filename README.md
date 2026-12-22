@@ -1,79 +1,89 @@
-# RamDB for stock workerd
+# RamDB for workerd
 
-**Give each room its own state. Let busy rooms share the cost of a commit.**
-Write a synchronous update to one JSON object in TypeScript. A Rust service
-groups independent writes and can recover the whole pool from a bucket.
+This repo shows how to store JSON objects in [RamDB](https://github.com/thruputchain/ramdb)
+from a TypeScript Worker. The Worker runs on stock workerd. A Rust process
+called `objectd` handles storage. The launcher starts both on your machine.
+
+The [example](app/worker.ts) keeps a counter for each URL. `POST /blue`
+increments one counter. `GET /blue` reads it.
+
+You could use a Durable Object per counter. Here the Worker calls
+`objectd` through a private service binding, `STORE`. All the counters
+share one database. If requests to increment `/blue` and `/green` arrive
+at the same time, RamDB can save both updates in one commit. Each caller
+waits for the local archive or the configured bucket to confirm the write.
 
 ```ts
 import { objects } from "@ramdb/runtime";
 
-const rooms = objects(env.STORE, () => ({ count: 0 }));
-const count = await rooms.update("blue", room => ++room.count);
-const latest = await rooms.read("blue");
+const counters = objects(env.STORE, () => ({ count: 0 }));
+const count = await counters.update("blue", draft => ++draft.count);
 ```
 
-[The complete Worker](app/worker.ts) uses an ordinary private service
-binding. No workerd patches, Cloudflare account or extra checkout.
+`@ramdb/runtime` is a local module included in this repo. The callback
+can run twice if there's a version conflict. Keep the callback synchronous
+and only change the draft.
 
-## See it work
+## Run the counter
 
-On macOS or Linux with Node 22+, npm, Rust 1.96+ and a native build toolchain
-(including CMake for the S3 client), run
+Use macOS or Linux with Node 22+, npm, Rust 1.96+ and a native build
+toolchain. No cloud account or bucket setup is required.
 
 ```sh
 npm ci --ignore-scripts
-npm run demo
+npm run dev
 ```
 
-The first run compiles Rust. The [demo](demo/counters.mjs) then runs three checks.
-
-1. **One busy room.** Twelve concurrent increments return 1 through 12 once each.
-2. **Twelve separate rooms.** Ten bursts of twelve updates used **21–28 commits
-   for 120 writes** in ten runs on one Mac. Your run prints the actual count
-   from the change in log sequence number. A lone write never waits on a batch timer.
-3. **Takeover.** A fresh owner restores all 13 counters. The previous owner
-   stays alive and returns HTTP 503 on a read. The ownership loss log is expected.
-
-The demo uses real workerd processes and the S3 client against a temporary
-[in-memory HTTP server](demo/bucket.mjs) on loopback. It measures grouping.
-It says nothing about cloud latency, power loss or hosted Durable Objects pricing.
-
-## Why use this instead of a Durable Object?
-
-| | Self-hosted workerd with local-disk Durable Objects | This binding |
-|---|---|---|
-| Application model | A class instance with storage per object | A Worker and a synchronous function over a private draft |
-| Storage | Separate SQLite files per object | Many small records in one in-memory RamDB pool with a shared WAL |
-| Recovery unit | Object storage managed by workerd | One pool at a time, also readable by a native Rust app |
-
-Use this for many small, active records that fit in RAM, like room scores,
-vote counts or signup sheets. Independent updates can share a publication.
-Each call still changes **one ID**. There is no multi-object transaction API.
-
-Stick with Durable Objects if you need per-object SQL, alarms or the actor
-lifecycle. This prototype uses a service binding, so you operate the owner
-process and handle routing. Cloudflare's hosted service handles deployment
-and placement for you. See [Pitch In](https://github.com/vmunix/pitch-in)
-for a working app that switches between TypeScript and Rust.
-
-## Make it yours
+When the server prints its URL, run these in another terminal.
 
 ```sh
-npm run dev
-# In a second shell
 curl -X POST http://127.0.0.1:8787/blue
 curl http://127.0.0.1:8787/blue
+curl http://127.0.0.1:8787/green
 ```
 
-Edit [app/worker.ts](app/worker.ts) and restart. The launcher keeps data in
-`.ramdb/`. Use a fresh directory if you change the schema. Local development
-uses a filesystem bucket and skips the S3 build. The same Worker can
-[run against a bucket](docs/bucket.md).
+On a fresh checkout you'll see counts of 1, 1 and 0. Restart the server
+and read `/blue` again. Local data lives in `.ramdb/`. Set `PORT` to
+change the port.
 
-- [How it works](docs/binding.md) covers concurrency, visibility and retries.
-- [workerd.capnp](workerd.capnp) wires `STORE` to [objectd](runtime/src/cli.rs)
-  over a private Unix socket. Only trusted code should have this binding.
-- `npm test` runs the SDK checks and demo. `cargo test --locked --all-features`
-  checks grouping, failure and recovery.
+## Count the commits
 
-Apache-2.0. Experimental. The HTTP example binds to loopback and has no authentication.
+Stop the dev server and run `npm run demo`. This terminal demo also builds
+the S3 client, which needs CMake. It uses a temporary, in-memory bucket on
+your machine and leaves your local counters alone.
+
+- Twelve concurrent updates to one counter return 1 through 12 once each.
+- Ten bursts of writes to twelve different counters produce 120 updates.
+  The demo prints how many commits they used. In
+  [ten runs on one Mac](docs/binding.md#reproduce-the-commit-count),
+  that took 21–28 commits. The demo doesn't measure latency or cloud cost.
+- A new process recovers the counters from the bucket. The previous process
+  is still running but refuses a read with HTTP 503. The ownership loss
+  message is expected.
+
+## Try your own Worker
+
+Edit [app/worker.ts](app/worker.ts) and restart `npm run dev`. If you
+change the record format, start with a fresh checkout. The counter demo
+and `npm test` expect the original routes and responses.
+
+[Use the binding in another Worker](docs/worker.md) explains how to
+register modules, connect the service and run your own code.
+[Pitch In](https://github.com/vmunix/pitch-in) is a volunteer signup
+app that uses the binding and can recover the same data in native Rust.
+
+## When does this make sense?
+
+Try this for many small, active records that fit in memory. The SDK orders
+updates to the same ID within a loaded module. In [bucket mode](docs/bucket.md)
+you can recover the whole database on another machine. Each call updates
+one ID. You can't write a transaction across two IDs.
+
+Use Durable Objects if you need an actor per ID, SQL or alarms. This binding
+leaves the Durable Object API and its storage alone. You run the Rust
+process and manage routing and takeover. The sample server listens on
+loopback and has no authentication. Only trusted code should have the binding.
+
+See [how updates work](docs/binding.md) for size limits, reads and retries.
+`npm test` exercises the SDK and the counter demo. Run
+`cargo test --locked --all-features` for the Rust tests.
