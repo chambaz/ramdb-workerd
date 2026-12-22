@@ -1,23 +1,34 @@
 # RamDB for workerd
 
-This service binding lets a Worker update JSON records in
-[RamDB](https://github.com/thruputchain/ramdb) on stock workerd. It's
-useful when many requests update small records at the same time and
-the data fits in memory.
+This [RamDB](https://github.com/thruputchain/ramdb) service binding is
+for Workers that update lots of small records concurrently. You can run
+stock workerd and one Rust storage process on a single machine. For
+recovery, use an [S3-compatible bucket](docs/bucket.md) with consistent
+reads and conditional writes. You choose where to run the Worker and
+where to store the data.
 
-Your handler updates one record per call. The SDK runs updates to the
-same record in order within a Worker instance. Updates to different
-records can proceed independently and **share one durable commit**.
-Each caller gets its own result after the write is durable.
+The live records must fit in memory. Your handler updates one record per
+call. The SDK orders updates to the same record within a Worker instance.
+Updates to different records can **share one durable commit**. The
+storage process saves them together, so several requests can finish
+as soon as the bucket confirms that commit. Each caller gets its own
+result.
 
-In the [counter example](app/worker.ts), `POST /blue` increments one
-counter and `GET /blue` reads it. In [ten local runs](docs/binding.md#reproduce-the-commit-count),
-120 increments across 12 counters took **21 to 28 commits** per run.
-The application didn't have to build batches or set a flush interval.
+In the [counter example](app/worker.ts), we incremented 12 different
+counters at once. Grouping cut the median time for all 12 replies from
+**69.8 ms to 13.5 ms** and reduced bucket requests by **79%**. We timed
+100 bursts with grouping and 100 without it, using the same Worker and
+a local S3 test server on one Mac. Sending the requests one at a time
+took about 80 ms either way.
 
-The launcher starts workerd and a Rust process called `objectd`. The
-Worker calls `objectd` through a private service binding, `STORE`.
-All the counters share one RamDB database.
+If the machine dies, you can [start a replacement](docs/bucket.md#start-the-server-or-move-it-to-another-machine)
+from the snapshots and log in the bucket. Once it takes ownership, the
+old server refuses reads and writes. You handle detection and traffic
+routing. The [Pitch In demo](https://github.com/vmunix/pitch-in) walks
+through recovery on your laptop.
+
+The Worker calls the storage process, `objectd`, through a private
+service binding called `STORE`. Here's how it increments a counter.
 
 ```ts
 import { objects } from "@ramdb/runtime";
