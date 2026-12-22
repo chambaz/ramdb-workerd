@@ -1,0 +1,25 @@
+{
+  "name": "@ramdb/runtime",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node tools/run.mjs dev",
+    "demo": "node tools/run.mjs demo",
+    "build": "node tools/run.mjs build",
+    "bucket:init": "node tools/run.mjs init",
+    "bucket:status": "node tools/run.mjs status",
+    "start": "node tools/run.mjs start",
+    "test": "node tools/run.mjs test"
+  },
+  "dependencies": {
+    "workerd": "1.20261216.1"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "version": "0.1.0",
+  "license": "Apache-2.0"
+}

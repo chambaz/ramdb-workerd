@@ -1,0 +1,30 @@
+[package]
+name = "ramdb-objects"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+license = "Apache-2.0"
+default-run = "objectd"
+
+[lib]
+name = "ramdb_objects"
+path = "runtime/src/lib.rs"
+
+[[bin]]
+name = "objectd"
+path = "runtime/src/main.rs"
+
+[features]
+s3 = ["ramdb-archive/s3"]
+
+[dependencies]
+ramdb-archive = { git = "https://github.com/vmunix/ramdb-archiver", rev = "dd8f6b9da446c4e0efac0bc48f2cfda00c7c52dd" }
+ramdb = "0.3.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "WebWorker"],
+    "strict": true,
+    "noEmitOnError": true,
+    "outDir": "dist",
+    "rootDir": ".",
+    "paths": { "@ramdb/runtime": ["./runtime/objects.ts"] }
+  },
+  "include": ["app/*.ts", "runtime/*.ts"]
+}
