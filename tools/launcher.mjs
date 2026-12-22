@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, copyFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { admin, shutdown, start, workerd } from "./hosts.mjs";
+import { admin, supervise, start, workerd } from "./hosts.mjs";
 
 function build(native, command) {
   const remote = command !== "native" && command !== "dev";
@@ -73,22 +73,5 @@ export function run({ title, native, demo, test }) {
     );
     throw await session.exited;
   }
-
-  let stopping = false;
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
-    process.on(signal, async () => {
-      if (stopping) return;
-      stopping = true;
-      await shutdown();
-      if (command === "init" || command === "status" || command === "start")
-        console.error("Interrupted. Check bucket:status before the next claim.");
-      process.exit(signal === "SIGINT" ? 130 : 1);
-    });
-  main().catch(async (error) => {
-    if (!stopping) {
-      console.error(command === "test" ? error : error.message);
-      await shutdown();
-      process.exitCode = 1;
-    }
-  });
+  supervise(command, main);
 }

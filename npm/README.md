@@ -1,0 +1,174 @@
+# Add RamDB to a Worker
+
+This preview runs a JavaScript or TypeScript module Worker on your machine.
+It starts stock workerd and a Rust storage process, then connects them
+through a private service binding called `STORE`. Use Node 22.19+ and
+npm. The package includes the storage executable. You don't need Rust.
+
+Already using `STORE`? [Move the same Worker to a bucket](#move-the-same-worker-to-a-bucket).
+
+The combined preview includes macOS on Apple silicon and Linux x64
+with glibc 2.38+ and libgcc_s.so.1. A local build includes only its host
+by default. Both processes need a writable /tmp that allows execution.
+
+## Try it in an existing project
+
+From your project root install the supplied tarball. Keep it with your
+project if you need to reinstall from the lockfile.
+
+```sh
+npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.3.tgz
+```
+
+Keep your existing routes. Import `objects` and add a branch to your fetch
+handler. Add `STORE: Binding` to your own Env interface. If Wrangler
+generated `Env`, define `type AppEnv = Env & { STORE: Binding }` in your
+code. Use `AppEnv` for the handler and `satisfies ExportedHandler<AppEnv>`
+if present. In JavaScript, omit `type Binding` and the parameter types.
+
+Here's a complete example. Each POST increments a counter. Other requests
+can update different counters at the same time and share a durable commit.
+
+```ts
+import { objects, type Binding } from "ramdb-workerd";
+
+export default {
+  async fetch(request: Request, env: { STORE: Binding }) {
+    const visits = objects(env.STORE, () => ({ count: 0 }));
+    if (new URL(request.url).pathname === "/visits") {
+      if (request.method === "GET") return Response.json(await visits.read("home"));
+      if (request.method === "POST") {
+        const count = await visits.update("home", draft => ++draft.count);
+        return Response.json({ count });
+      }
+      return new Response(null, { status: 405 });
+    }
+    return new Response("Home");
+  },
+};
+```
+
+**Existing Wrangler project**
+
+Run this from the directory with your `wrangler.jsonc`, `wrangler.json`
+or `wrangler.toml`. The launcher uses your installed Wrangler. It prints
+a separate line for `env.STORE` after Wrangler lists your other bindings.
+
+```sh
+npx ramdb-workerd dev
+```
+
+**Standalone Worker**
+
+If you only need `STORE`, pass an entry file.
+This skips Wrangler and all its bindings.
+
+```sh
+npx ramdb-workerd dev src/index.ts
+```
+
+In a second shell, run
+
+```sh
+curl -X POST http://127.0.0.1:8787/visits
+curl http://127.0.0.1:8787/visits
+```
+
+Both should return `{"count":1}` on a fresh store. Stop with Ctrl-C and
+restart after code changes. The counter survives in `.ramdb/` under the
+directory where you started the command. The launcher adds a .gitignore
+inside a new `.ramdb/`. If that directory already exists, check that Git
+ignores it. Keep the data private.
+To use a different port, set `PORT`.
+
+## What runs locally
+
+- For Wrangler projects, the preview runs a single HTTP Worker in the
+  default environment. Keep bundling enabled and reserve `STORE`. It uses
+  Wrangler 4's unstable development API (4.124+). Plain `wrangler dev`
+  and `wrangler deploy` won't inject `STORE`.
+- The launcher keeps the project's entry point, compatibility settings,
+  local KV, D1, assets and Durable Objects. It doesn't connect other
+  Worker processes, serve legacy Workers Sites or start containers.
+  It disables remote bindings and the inspector. Your app can still make outbound requests.
+- Wrangler reads project files including `.dev.vars`. The launcher passes
+  only PATH and HOME from the shell to Wrangler and disables telemetry.
+  Don't serve data or secrets through static assets or symlinks.
+- The standalone path bundles with esbuild and uses compatibility date
+  2026-08-01. Both modes need a restart after edits. Run your own type checks.
+- RamDB stores only the objects you access through `STORE`. Wrangler keeps
+  its existing local state separately. A RamDB update cannot include a
+  write to KV, D1 or a Durable Object.
+
+## How updates work
+
+- Share a database across small JSON objects that fit in RAM. Use one
+  schema per store. IDs use 1–40 lowercase ASCII letters, digits or hyphens.
+  The 64 KiB limit includes the key and framing. A call updates one ID.
+  Updates to different IDs can share a commit.
+- Keep callbacks synchronous. A confirmed conflict can run a callback twice.
+  Change only the draft. A thrown error discards that draft. A lost reply
+  may follow a successful update. Handle retries in the app when needed.
+
+## Move the same Worker to a bucket
+
+Use this for a self-hosted HTTP Worker on a trusted machine. The launcher
+runs stock workerd through the project's Wrangler runtime. The same app
+and Wrangler config run in both modes. This preview uses Wrangler's
+development tooling and listens on loopback. Keep it off the public
+internet. It doesn't deploy to Cloudflare.
+
+**Only `env.STORE` moves.** If you use a SQLite Durable Object for visits
+and RamDB for votes, a new machine recovers the votes. Its visit counter
+starts empty unless you separately move the Durable Object data. KV, D1,
+R2 and other Wrangler state also stay local. Stop traffic to the old
+instance before switching. The storage fence protects only RamDB.
+
+1. Run `npx ramdb-workerd dev`, write a known record and stop the server.
+   Keep the project directory with its `.ramdb/` for the import.
+2. In the launcher's shell, set `AWS_REGION`, `RAMDB_BUCKET`, and a
+   dedicated unused `RAMDB_PREFIX` (for example `votes/test1`). Supply
+   storage credentials to the owner through the shell or a host role.
+   Keep them out of project files such as `.env` and `.dev.vars`. The
+   bucket needs strongly consistent reads and conditional writes.
+   For another S3-compatible service set `AWS_ENDPOINT`. Use
+   `AWS_ALLOW_HTTP=true` only with an isolated local test service.
+3. From the original project root, import once. Use `init empty` in
+   place of `init local` only to start with no data.
+
+```sh
+npx ramdb-workerd init local
+npx ramdb-workerd status
+```
+
+The commands print an ownership epoch and a published log position
+(`EPOCH:LSN`). Import copies committed RamDB records once. Returning to
+`dev` uses the independent local copy.
+
+4. On the serving machine install the same app, package and dependencies
+   (including Wrangler). Keep the same bucket settings. You don't need
+   the source machine's `.ramdb/`. Check `status` and compare with the
+   position you expect. If both say `0:1`, run
+
+```sh
+npx ramdb-workerd start 0:1
+```
+
+Omit the entry file for Wrangler. A standalone app uses
+`npx ramdb-workerd start 0:1 src/index.ts` and has only `STORE`.
+
+5. Wait for the launcher's `Listening on` line. Check the known record,
+   then route traffic. Before a planned move, drain traffic and record
+   `status` on the old host. Check that it matches on the new host.
+   Several writes can share a commit, so you can't count requests to
+   predict the LSN. Never automate a claim from the latest `status` output.
+
+Wrangler builds and loads the Worker before the storage process claims
+the bucket. HTTP requests can queue until activation, so keep traffic
+off the port during startup. This gate covers incoming HTTP only. Module
+initializers and background work can run before the claim.
+The standalone launcher loads its module
+after claiming. If startup fails, check `status` before another attempt.
+Once a replacement claims the bucket, the old owner refuses RamDB reads
+and writes. Routes using other bindings can still work there. You manage
+routing, access controls, other binding data and bucket retention.

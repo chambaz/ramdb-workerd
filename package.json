@@ -7,6 +7,10 @@
   },
   "scripts": {
     "dev": "node tools/run.mjs dev",
+    "pack:worker": "node npm/pack.mjs",
+    "test:package": "node tests/package.mjs",
+    "test:wrangler": "node tests/wrangler.mjs",
+    "test:deploy": "node tests/deploy.mjs",
     "demo": "node tools/run.mjs demo",
     "build": "node tools/run.mjs build",
     "bucket:init": "node tools/run.mjs init",

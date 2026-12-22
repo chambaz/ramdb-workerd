@@ -1,0 +1,100 @@
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+process.chdir(fileURLToPath(new URL("../", import.meta.url)));
+const root = JSON.parse(readFileSync("package.json", "utf8"));
+// Use the same native target and output directory for Cargo and the package,
+// even when the developer has configured a different default build target.
+const host = execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim();
+const arch = { aarch64: "arm64", x86_64: "x64" }[host.split("-")[0]];
+if (arch !== process.arch || !["darwin", "linux"].includes(process.platform))
+  throw Error("Use matching native Node and Rust builds on macOS or Linux (arm64 or x64).");
+const target = resolve(process.env.CARGO_TARGET_DIR ?? "target");
+const owners = new Map([
+  [process.platform + "-" + process.arch, join(target, host, "release", "objectd")],
+]);
+for (const file of process.argv.slice(2)) {
+  const platform = basename(file);
+  if (!/^(darwin|linux)-(arm64|x64)$/.test(platform) || owners.has(platform))
+    throw Error("Expected another platform's release binary named e.g. linux-x64");
+  owners.set(platform, file);
+}
+
+const output = resolve("dist");
+mkdirSync(output, { recursive: true });
+const stage = mkdtempSync(join(tmpdir(), "ramdb-worker-"));
+try {
+  execFileSync(
+    "cargo",
+    [
+      "build",
+      "--release",
+      "--locked",
+      "--features",
+      "s3",
+      "--bin",
+      "objectd",
+      "--target",
+      host,
+      "--target-dir",
+      target,
+    ],
+    {
+      stdio: "inherit",
+    },
+  );
+  execFileSync(
+    process.execPath,
+    [
+      "node_modules/typescript/bin/tsc",
+      "runtime/objects.ts",
+      "--strict",
+      "--target",
+      "es2022",
+      "--module",
+      "es2022",
+      "--moduleResolution",
+      "bundler",
+      "--lib",
+      "es2022,webworker",
+      "--declaration",
+      "--outDir",
+      stage,
+    ],
+    { stdio: "inherit" },
+  );
+  // The checkout's lifetime.ts stub is only for Node tests.
+  writeFileSync(join(stage, "lifetime.js"), "export { waitUntil } from 'cloudflare:workers';\n");
+  for (const [platform, file] of owners) copyFileSync(file, join(stage, "objectd-" + platform));
+  for (const file of [
+    "LICENSE",
+    "npm/README.md",
+    "npm/cli.mjs",
+    "npm/wrangler.mjs",
+    "npm/worker.capnp",
+    "tools/hosts.mjs",
+  ])
+    copyFileSync(file, join(stage, basename(file)));
+  const meta = {
+    name: "ramdb-workerd",
+    version: "0.1.0-preview.3",
+    private: true,
+    type: "module",
+    license: root.license,
+    engines: root.engines,
+    exports: { ".": { types: "./objects.d.ts", default: "./objects.js" } },
+    types: "./objects.d.ts",
+    bin: { "ramdb-workerd": "./cli.mjs" },
+    dependencies: { workerd: root.dependencies.workerd, esbuild: "0.28.2" },
+  };
+  writeFileSync(join(stage, "package.json"), JSON.stringify(meta, null, 2) + "\n");
+  execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", output], {
+    cwd: stage,
+    stdio: "inherit",
+  });
+} finally {
+  rmSync(stage, { force: true, recursive: true });
+}

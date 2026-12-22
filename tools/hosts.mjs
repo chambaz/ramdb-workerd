@@ -1,12 +1,32 @@
 import { promisify } from "node:util";
 import { execFile, spawn } from "node:child_process";
-import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 
-const owner = "./dist/objectd";
+// npm strips executable bits from package assets. Install a private copy
+// next to the socket without mutating node_modules or trusting the app's dist.
+function owner(tmp, binary) {
+  if (!binary) return "./dist/objectd";
+  const executable = tmp + "/objectd";
+  copyFileSync(binary, executable);
+  chmodSync(executable, 0o700);
+  return executable;
+}
+
 const rust = "./dist/native";
 const loopback = "127.0.0.1";
 export const workerd = () => createRequire(import.meta.url)("workerd").default;
@@ -20,9 +40,9 @@ export async function shutdown() {
   await Promise.allSettled([...admins]);
 }
 
-export async function admin(env, command, source) {
+export async function admin(env, command, source, binary) {
   if (closing) throw Error("Shutting down");
-  const task = runAdmin(env, command, source);
+  const task = runAdmin(env, command, source, binary);
   admins.add(task);
   try {
     return await task;
@@ -30,7 +50,7 @@ export async function admin(env, command, source) {
     admins.delete(task);
   }
 }
-async function runAdmin(env, command, source) {
+async function runAdmin(env, command, source, binary) {
   const { RAMDB_BUCKET: bucket, RAMDB_PREFIX: prefix } = env;
   const tmp = mkdtempSync("/tmp/ramdb-admin-");
   try {
@@ -39,7 +59,9 @@ async function runAdmin(env, command, source) {
       args.push(tmp + "/seed");
       if (source === "local") args.push(".ramdb/bucket");
     }
-    const { stdout } = await promisify(execFile)(owner, args, { env: { ...env, TMPDIR: tmp } });
+    const { stdout } = await promisify(execFile)(owner(tmp, binary), args, {
+      env: { ...env, TMPDIR: tmp },
+    });
     return stdout.trim();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -55,11 +77,12 @@ export async function available(port = 0) {
   return result;
 }
 
-export async function start(kind, port, env, claim) {
+export async function start(kind, port, env, claim, { binary, bundle, wrangler } = {}) {
   if (closing) throw Error("Shutting down");
   const remote = claim !== undefined;
   const tmp = mkdtempSync("/tmp/ramdb-host-");
   const children = [];
+  let db;
   let resolveExit;
   const exited = new Promise((resolve) => {
     resolveExit = resolve;
@@ -79,7 +102,7 @@ export async function start(kind, port, env, claim) {
     },
     async crashOwner() {
       if (kind !== "worker") throw Error("Expected a Worker owner");
-      const [{ child, closed }] = children;
+      const { child, closed } = children.find((c) => c.child === db);
       if (!child.kill("SIGKILL") || (await closed).signal !== "SIGKILL")
         throw Error("Owner kill failed");
       await host.stop();
@@ -114,18 +137,47 @@ export async function start(kind, port, env, claim) {
       const child = launch(rust, remote ? ["--bucket", claim] : [".ramdb"], options);
       await ready(child.stdout, (line) => line === "Pitch In on " + host.url);
     } else {
-      const engine = workerd();
-      accessSync(engine, constants.X_OK);
-      const bundle = readFileSync("dist/app.bin");
-      if (!bundle.length) throw Error("Empty Worker bundle");
+      let engine;
+      if (!wrangler) {
+        engine = workerd();
+        accessSync(engine, constants.X_OK);
+        bundle ??= readFileSync("dist/app.bin");
+        if (!bundle.length) throw Error("Empty Worker bundle");
+      }
       await available(port);
       const socket = tmp + "/store";
-      if (!remote) mkdirSync(".ramdb", { recursive: true });
+      if (!remote) {
+        const created = mkdirSync(".ramdb", { recursive: true });
+        if (created && binary) writeFileSync(".ramdb/.gitignore", "*\n", { flag: "wx" });
+      }
       const args = remote
         ? [env.RAMDB_BUCKET, env.RAMDB_PREFIX, claim, tmp]
         : [".ramdb/db", ".ramdb/bucket"];
-      const db = launch(owner, [socket, ...args], options);
+      function launchWrangler() {
+        const script = fileURLToPath(new URL("./wrangler.mjs", import.meta.url));
+        return launch(process.execPath, [script, socket, String(port), remote ? "bucket" : "local"], {
+          stdio: ["ignore", "inherit", "inherit", "ipc"],
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, WRANGLER_SEND_METRICS: "false" },
+        });
+      }
+      async function expect(child, expected) {
+        const result = await Promise.race([exited, once(child, "message")]);
+        if (result instanceof Error) throw result;
+        if (result[0] !== expected) throw Error("Unexpected Wrangler startup response");
+      }
+      let app;
+      if (wrangler && remote) {
+        app = launchWrangler();
+        await expect(app, "PREPARED");
+      }
+      db = launch(owner(tmp, binary), [socket, ...args], options);
       await ready(db.stdout, (line) => line === "READY");
+      if (wrangler) {
+        if (app) app.send("ACTIVATE");
+        else app = launchWrangler();
+        await expect(app, "READY");
+        return host;
+      }
       const web = launch(
         engine,
         [
@@ -149,4 +201,24 @@ export async function start(kind, port, env, claim) {
     await host.stop();
     throw error;
   }
+}
+
+export function supervise(command, main) {
+  let stopping = false;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+    process.on(signal, async () => {
+      if (stopping) return;
+      stopping = true;
+      await shutdown();
+      if (command === "init" || command === "status" || command === "start")
+        console.error("Interrupted. Check the bucket position before the next claim.");
+      process.exit(signal === "SIGINT" ? 130 : 1);
+    });
+  main().catch(async (error) => {
+    if (!stopping) {
+      console.error(command === "test" ? error : error.message);
+      await shutdown();
+      process.exitCode = 1;
+    }
+  });
 }

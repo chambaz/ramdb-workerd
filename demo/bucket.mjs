@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 
-export async function bucket() {
+export async function bucket(beforeReplace) {
   const data = new Map();
   const prefix = "demo-" + randomUUID();
   let sequence = 0;
@@ -33,6 +33,7 @@ export async function bucket() {
       return;
     }
     // Test the precondition and install the new bytes without yielding.
+    if (req.headers["if-match"] && beforeReplace) await beforeReplace();
     const old = data.get(key);
     const match =
       req.headers["if-none-match"] === "*" ? !old : old && req.headers["if-match"] === old.etag;

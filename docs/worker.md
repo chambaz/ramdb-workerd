@@ -1,8 +1,10 @@
 # Use the binding in another Worker
 
-The shortest path is to keep this repo's build and replace the counter
-with your own request handler. You can also use your own workerd setup.
-Both paths run a separate Rust process, `objectd`, on the same machine.
+The [npm package](../npm/README.md) runs an existing Wrangler project
+or a standalone Worker locally. This guide covers two other cases.
+You can modify the example in this repo or keep your existing workerd
+configuration. All three run a separate Rust process, `objectd`, on the
+same machine.
 
 ## Start with the counter
 

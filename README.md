@@ -78,7 +78,42 @@ your machine and leaves your local counters alone.
   is still running but refuses a read with HTTP 503. The ownership loss
   message is expected.
 
-## Try your own Worker
+## Add storage to an existing Worker
+
+Install the [npm preview](npm/README.md) in your app and import `objects`
+from `ramdb-workerd`. In an existing Wrangler project run
+`npx ramdb-workerd dev`. The launcher adds `env.STORE` alongside the
+project's local bindings without editing the config. For a standalone
+Worker with only `STORE`, pass an entry file instead, for example
+`npx ramdb-workerd dev src/index.ts`. You can also
+[wire the service into workerd yourself](docs/worker.md#keep-your-own-workerd-setup).
+
+To [move the same Worker to a bucket](npm/README.md#move-the-same-worker-to-a-bucket),
+stop dev and run `npx ramdb-workerd init local` once with your bucket
+settings. On the new host, check `npx ramdb-workerd status` against the
+position you recorded and run `npx ramdb-workerd start EPOCH:LSN` with
+that position. Keep your code and Wrangler config as they are.
+Only `STORE` moves. Other bindings keep their local data. This
+[self-hosted preview](npm/DEPLOYMENT.md) uses Wrangler's development
+runtime on loopback. It doesn't deploy to Cloudflare.
+
+The preview is a local package. To build and test it for your machine,
+install the counter prerequisites and CMake, then run these in this repo.
+
+```sh
+npm ci --ignore-scripts
+npm run pack:worker
+npm run test:package
+npm run test:wrangler
+npm run test:deploy
+```
+
+Copy `dist/ramdb-workerd-0.1.0-preview.3.tgz` into the app. Only the
+person building the package needs Rust. See the [package trial](npm/TRIAL.md)
+for local install and recovery checks, and the [Wrangler trial](npm/WRANGLER.md)
+for existing bindings.
+
+## Modify the counter
 
 Edit [app/worker.ts](app/worker.ts) and restart `npm run dev`. If you
 change the record format, start with a fresh checkout. The counter demo
