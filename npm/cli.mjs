@@ -1,49 +1,31 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
-import { accessSync, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { buildSync } from "esbuild";
-import { admin, start, supervise, workerd } from "./hosts.mjs";
+import { accessSync, existsSync } from "node:fs";
+import { build, compile } from "./build.mjs";
+import { admin, start, supervise } from "./hosts.mjs";
 
 process.umask(0o077);
 const [command, arg, entry, ...extra] = process.argv.slice(2);
 const help = `Usage: ramdb-workerd dev [worker.ts|js]
+       ramdb-workerd build [worker.ts|js] [--target linux-x64]
        ramdb-workerd init local|empty
        ramdb-workerd status
        ramdb-workerd start EPOCH:LSN [worker.ts|js]
 
 dev starts workerd and a local store in .ramdb/ on 127.0.0.1 (PORT defaults to 8787).
 Omit the entry file to use the current project’s Wrangler config and bindings.
-The other commands use RAMDB_BUCKET, RAMDB_PREFIX and the owner's AWS environment.
+init, status and start use RAMDB_BUCKET, RAMDB_PREFIX and the owner's AWS environment.
 Verify the expected position before a takeover. See the package README.`;
-
-// Keep compile output out of the project's dist and never reuse an old bundle.
-function compile(file) {
-  const tmp = mkdtempSync("/tmp/ramdb-build-");
-  try {
-    accessSync(file);
-    buildSync({
-      entryPoints: [file],
-      outfile: tmp + "/worker.js",
-      bundle: true,
-      format: "esm",
-      target: "es2022",
-      external: ["cloudflare:*"],
-      conditions: ["workerd", "worker"],
-      loader: { ".html": "text", ".txt": "text" },
-    });
-    copyFileSync(new URL("worker.capnp", import.meta.url), tmp + "/worker.capnp");
-    return execFileSync(workerd(), ["compile", "--config-only", "worker.capnp"], {
-      cwd: tmp,
-      env: {},
-      maxBuffer: 32 * 1024 * 1024,
-    });
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
 
 supervise(command, async () => {
   if (!command || ["--help", "-h"].includes(command)) return console.log(help);
+  if (command === "build") {
+    const args = process.argv.slice(3);
+    const file = args[0]?.startsWith("-") ? undefined : args.shift();
+    if (args.length && (args.length !== 2 || args[0] !== "--target")) throw Error(help);
+    if (!file && !["wrangler.jsonc", "wrangler.json", "wrangler.toml"].some(existsSync))
+      throw Error("Run from the directory with your Wrangler config or pass an entry file.");
+    return build(file, args[1]);
+  }
   const remote = command !== "dev";
   if (
     extra.length ||

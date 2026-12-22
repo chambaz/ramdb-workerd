@@ -34,9 +34,8 @@ try {
       "--release",
       "--locked",
       "--features",
-      "s3",
-      "--bin",
-      "objectd",
+      "s3,launcher",
+      "--bins",
       "--target",
       host,
       "--target-dir",
@@ -68,11 +67,26 @@ try {
   );
   // The checkout's lifetime.ts stub is only for Node tests.
   writeFileSync(join(stage, "lifetime.js"), "export { waitUntil } from 'cloudflare:workers';\n");
-  for (const [platform, file] of owners) copyFileSync(file, join(stage, "objectd-" + platform));
+  const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  const runtimes = {};
+  for (const [platform, file] of owners) {
+    copyFileSync(file, join(stage, "objectd-" + platform));
+    const runner =
+      platform === process.platform + "-" + process.arch
+        ? join(target, host, "release", "ramdb-run")
+        : file + ".run";
+    copyFileSync(runner, join(stage, "run-" + platform));
+    const name = "@cloudflare/workerd-" + platform.replace("-x64", "-64");
+    const { version, integrity } = lock.packages["node_modules/" + name];
+    runtimes[platform] = { name, version, integrity };
+  }
+  writeFileSync(join(stage, "runtimes.json"), JSON.stringify(runtimes));
   for (const file of [
     "LICENSE",
     "npm/README.md",
     "npm/cli.mjs",
+    "npm/build.mjs",
+    "npm/RUN.md",
     "npm/wrangler.mjs",
     "npm/worker.capnp",
     "tools/hosts.mjs",
@@ -80,7 +94,7 @@ try {
     copyFileSync(file, join(stage, basename(file)));
   const meta = {
     name: "ramdb-workerd",
-    version: "0.1.0-preview.3",
+    version: "0.1.0-preview.4",
     private: true,
     type: "module",
     license: root.license,

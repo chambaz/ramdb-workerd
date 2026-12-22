@@ -5,7 +5,8 @@ It starts stock workerd and a Rust storage process, then connects them
 through a private service binding called `STORE`. Use Node 22.19+ and
 npm. The package includes the storage executable. You don't need Rust.
 
-Already using `STORE`? [Move the same Worker to a bucket](#move-the-same-worker-to-a-bucket).
+Already using `STORE`? [Build a release](#build-a-release) to run on another
+machine, or [try a bucket in Wrangler](#move-the-same-worker-to-a-bucket).
 
 The combined preview includes macOS on Apple silicon and Linux x64
 with glibc 2.38+ and libgcc_s.so.1. A local build includes only its host
@@ -17,7 +18,7 @@ From your project root install the supplied tarball. Keep it with your
 project if you need to reinstall from the lockfile.
 
 ```sh
-npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.3.tgz
+npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.4.tgz
 ```
 
 Keep your existing routes. Import `objects` and add a branch to your fetch
@@ -109,6 +110,58 @@ To use a different port, set `PORT`.
 - Keep callbacks synchronous. A confirmed conflict can run a callback twice.
   Change only the draft. A thrown error discards that draft. A lost reply
   may follow a successful update. Handle retries in the app when needed.
+
+## Build a release
+
+Run this in your Wrangler project with the preview installed.
+
+```sh
+npx ramdb-workerd build --target linux-x64
+```
+
+Copy `ramdb-linux-x64.tar.gz` to the server. It contains your bundled
+Worker, stock workerd, the RamDB storage process, a native launcher,
+the license and instructions. You don't need Node, Wrangler, a project
+checkout or a compiler there. Keep the archive private. Anyone who has
+it can read the bundled JavaScript and public configuration variables.
+
+Omit `--target` to build for this machine. For an app with only `STORE`
+use `build src/index.ts` with an optional target. You need tar and npm
+on the build host. For another platform the builder fetches the matching
+stock workerd package and checks its digest against the pinned lockfile.
+Move an old release out of the way before building again.
+
+This preview supports a single bundled module, compatibility date and
+flags, public vars and SQLite Durable Objects declared under `exports`.
+Use Wrangler 4.176.0 and the default environment. The builder uses
+esbuild. Use ESM imports for runtime modules. This preview doesn't
+support dynamic require, custom builds or Wrangler polyfills.
+Unsupported settings such as assets, KV, D1, migrations and named
+environments stop the build. The builder doesn't copy dev data, .env
+or .dev.vars. Keep credentials out of code, imports and vars.
+
+For a first move, stop dev, set the bucket environment described below
+and run `npx ramdb-workerd init local` once on the development machine.
+Record the position. On the server, set the same bucket environment,
+then unpack and start the release as the service user.
+
+```sh
+tar xzf ramdb-linux-x64.tar.gz
+cd ramdb-linux-x64
+./run status
+# Example only, if both the recorded position and status are 0:2
+./run start 0:2
+```
+
+Wait for `Listening on` and verify a known record before routing traffic.
+Use [the release instructions](RUN.md) for a new empty bucket, local
+SQLite state, changing owners and restarting. Each successful start
+advances ownership. Never put a fixed position in a restart loop.
+The launcher binds to loopback. You supply external routing and TLS.
+If the launcher itself dies abruptly, stop any surviving child processes.
+An interrupted release may leave a `.ramdb-cache-*` directory in its state
+directory. Check disk usage and remove only abandoned restore caches
+after verifying the owner has stopped. Keep the SQLite files.
 
 ## Move the same Worker to a bucket
 

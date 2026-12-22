@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { available } from "../tools/hosts.mjs";
 import { bucket } from "../demo/bucket.mjs";
 
-const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.3.tgz");
+const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.4.tgz");
 const root = mkdtempSync("/tmp/package check-");
 const cli = join(root, "node_modules/.bin/ramdb-workerd");
 const entry = "src/main.ts";

@@ -15,10 +15,17 @@ path = "runtime/src/lib.rs"
 name = "objectd"
 path = "runtime/src/main.rs"
 
+[[bin]]
+name = "ramdb-run"
+path = "runtime/src/run.rs"
+required-features = ["launcher"]
+
 [features]
+launcher = ["dep:tempfile", "tokio/process", "tokio/signal", "tokio/io-util", "tokio/macros"]
 s3 = ["ramdb-archive/s3"]
 
 [dependencies]
+tempfile = { version = "3", optional = true }
 ramdb-archive = { git = "https://github.com/vmunix/ramdb-archiver", rev = "dd8f6b9da446c4e0efac0bc48f2cfda00c7c52dd" }
 ramdb = "0.3.2"
 serde = { version = "1", features = ["derive"] }
