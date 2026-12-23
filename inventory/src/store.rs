@@ -1,5 +1,6 @@
 use crate::model::{Edit, OFFERS, Offer, Outcome, Request, Search};
 use ramdb::{Config, Database, Reader};
+use ramdb_ops::{Attempt, Saved};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     cell::OnceCell,
@@ -155,7 +156,7 @@ impl ramdb_ops::Store<Offer> for Store {
         }
     }
     // Fixed-width big-endian SKU keys always start with zero. Receipt keys start with '@'.
-    fn receipt(&self, id: &str) -> Option<(ramdb_ops::Command<Edit>, Outcome)> {
+    fn receipt(&self, id: &str) -> Option<Saved<Edit, Outcome>> {
         let bytes: Option<Vec<u8>> = match self {
             Self::Ram(d) => d.get(format!("@{id}").as_bytes()),
             Self::Sql(c) => c
@@ -166,22 +167,21 @@ impl ramdb_ops::Store<Offer> for Store {
                 .unwrap(),
         };
         bytes.map(|b| {
-            let (request, reply): (Request, Outcome) = serde_json::from_slice(&b).unwrap();
-            (request.command().unwrap(), reply)
+            if b.starts_with(b"[") {
+                let (request, reply): (Request, Outcome) = serde_json::from_slice(&b).unwrap();
+                Saved::Single(request.command().unwrap(), reply)
+            } else {
+                Saved::All(serde_json::from_slice(&b).unwrap())
+            }
         })
     }
     fn record(&mut self, command: &ramdb_ops::Command<Edit>, result: &Outcome) {
         let change = Request::stored(command);
         let b = serde_json::to_vec(&(&change, result)).unwrap();
-        match self {
-            Self::Ram(d) => d.put(format!("@{}", change.id).as_bytes(), &b).unwrap(),
-            Self::Sql(c) => {
-                c.prepare_cached("INSERT INTO receipts VALUES(?,?)")
-                    .unwrap()
-                    .execute(params![change.id, b])
-                    .unwrap();
-            }
-        }
+        self.save_receipt(&change.id, b);
+    }
+    fn record_all(&mut self, id: &str, attempt: &Attempt<Edit, Outcome>) {
+        self.save_receipt(id, serde_json::to_vec(attempt).unwrap());
     }
 
     fn commit(&mut self, changed: bool) {
@@ -191,6 +191,20 @@ impl ramdb_ops::Store<Offer> for Store {
             }
             Self::Ram(_) => {}
             Self::Sql(c) => c.execute_batch("COMMIT").unwrap(),
+        }
+    }
+}
+
+impl Store {
+    fn save_receipt(&mut self, id: &str, b: Vec<u8>) {
+        match self {
+            Self::Ram(d) => d.put(format!("@{}", id).as_bytes(), &b).unwrap(),
+            Self::Sql(c) => {
+                c.prepare_cached("INSERT INTO receipts VALUES(?,?)")
+                    .unwrap()
+                    .execute(params![id, b])
+                    .unwrap();
+            }
         }
     }
 }

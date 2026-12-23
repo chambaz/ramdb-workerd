@@ -130,6 +130,43 @@ impl Request {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Basket {
+    pub id: String,
+    items: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    sku: u32,
+    units: NonZeroU32,
+    cents: NonZeroU32,
+}
+
+impl Basket {
+    pub fn edits(self) -> Option<(String, Vec<(u32, Edit)>)> {
+        if !self
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+        let edits = self
+            .items
+            .into_iter()
+            .map(|item| {
+                let Line { sku, units, cents } = serde_json::from_value(item.into()).ok()?;
+                (sku < OFFERS && units.get() <= MAX_STOCK)
+                    .then_some((sku, Edit::Reserve { units, cents }))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((self.id, edits))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", content = "remaining", rename_all = "snake_case")]
 pub enum Outcome {
@@ -138,4 +175,25 @@ pub enum Outcome {
     Requote,
     Overflow,
     Conflict,
+}
+
+#[test]
+fn largest_basket_fits_one_receipt() {
+    use ramdb_ops::{Attempt, Decision};
+    let edits = (0..256)
+        .map(|_| {
+            (
+                OFFERS - 1,
+                Edit::Reserve {
+                    units: NonZeroU32::new(MAX_STOCK).unwrap(),
+                    cents: NonZeroU32::MAX,
+                },
+            )
+        })
+        .collect();
+    let decision = Decision::Applied {
+        replies: vec![Outcome::Applied(MAX_STOCK); 256],
+    };
+    let bytes = serde_json::to_vec(&Attempt { edits, decision }).unwrap();
+    assert!(bytes.len() + "ops:".len() + 64 + 24 <= 65536);
 }

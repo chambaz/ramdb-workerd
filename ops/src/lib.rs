@@ -1,4 +1,4 @@
-//! Ordered single-record operations with durable, replayable replies.
+//! Ordered operations with durable, replayable replies.
 //! See examples/seats.rs for a complete local application.
 
 mod feed;
@@ -39,7 +39,28 @@ impl<O> Command<O> {
     }
 }
 
-/// An ID belongs to one key and operation across the whole store.
+/// One decision for an ordered list. Rejection discards every edit.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision<R> {
+    Applied { replies: Vec<R> },
+    Rejected { index: usize, reason: R },
+}
+
+/// Storage adapters keep the entire input, even after the first rejection.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Attempt<O, R> {
+    pub edits: Vec<(u32, O)>,
+    pub decision: Decision<R>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Saved<O, R> {
+    Single(Command<O>, R),
+    All(Attempt<O, R>),
+}
+
+/// An ID belongs to one request across the whole table.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Receipt<R> {
@@ -76,14 +97,22 @@ pub trait Store<T: Record>: Send + 'static {
     fn begin(&mut self) {}
     fn load(&self, key: u32) -> T;
     fn save(&mut self, key: u32, state: &T);
-    fn receipt(&self, id: &str) -> Option<(Command<T::Op>, T::Reply)>;
+    fn receipt(&self, id: &str) -> Option<Saved<T::Op, T::Reply>>;
     fn record(&mut self, cmd: &Command<T::Op>, reply: &T::Reply);
+    fn record_all(&mut self, id: &str, attempt: &Attempt<T::Op, T::Reply>);
     fn commit(&mut self, changed: bool);
 }
 
-struct Call<T: Record> {
-    commands: Vec<Command<T::Op>>,
-    respond: oneshot::Sender<Vec<Receipt<T::Reply>>>,
+enum Call<T: Record> {
+    Batch {
+        commands: Vec<Command<T::Op>>,
+        respond: oneshot::Sender<Vec<Receipt<T::Reply>>>,
+    },
+    All {
+        id: String,
+        edits: Vec<(u32, T::Op)>,
+        respond: oneshot::Sender<Receipt<Decision<T::Reply>>>,
+    },
 }
 
 /// Dropping the last handle closes admission and waits for the writer to drain.
@@ -141,7 +170,27 @@ impl<T: Record> Table<T> {
         {
             return Err(Error::Invalid);
         }
-        self.0.request(|respond| Call { commands, respond }).await
+        self.0
+            .request(|respond| Call::Batch { commands, respond })
+            .await
+    }
+
+    /// Apply all edits in order under one ID. Every edit must return Set.
+    /// The first Keep rejects the whole list and saves its zero-based index
+    /// and reply. Identical retries replay the decision, including rejection.
+    /// The complete input and decision must fit one receipt in the store.
+    pub async fn try_all(
+        &self,
+        id: impl Into<String>,
+        edits: Vec<(u32, T::Op)>,
+    ) -> Result<Receipt<Decision<T::Reply>>, Error> {
+        let id = id.into();
+        if !(1..=256).contains(&edits.len()) || !(1..=64).contains(&id.len()) {
+            return Err(Error::Invalid);
+        }
+        self.0
+            .request(|respond| Call::All { id, edits, respond })
+            .await
     }
 }
 
@@ -211,39 +260,100 @@ fn commit<T: Record>(store: &mut impl Store<T>, drafts: Drafts<T>, changed: bool
     store.commit(changed);
 }
 
+fn decide<T: Record>(
+    store: &mut impl Store<T>,
+    drafts: &mut Drafts<T>,
+    edits: &[(u32, T::Op)],
+    merge: bool,
+) -> Decision<T::Reply> {
+    // Keep tentative changes private even from other calls in this commit.
+    let mut pending = BTreeMap::<u32, T>::new();
+    let mut replies = Vec::with_capacity(edits.len());
+    for (index, (key, op)) in edits.iter().enumerate() {
+        let state = pending.get(key).unwrap_or_else(|| {
+            &drafts
+                .entry(*key)
+                .or_insert_with(|| (store.load(*key), false))
+                .0
+        });
+        match state.apply(op) {
+            Change::Keep(reason) => return Decision::Rejected { index, reason },
+            Change::Set(next, reply) => {
+                pending.insert(*key, next);
+                replies.push(reply);
+            }
+        }
+    }
+    for (key, value) in pending {
+        if merge {
+            drafts.insert(key, (value, true));
+        } else {
+            drafts.remove(&key);
+            store.save(key, &value);
+        }
+    }
+    Decision::Applied { replies }
+}
+
 fn publish<T: Record>(store: &mut impl Store<T>, calls: Vec<Call<T>>, merge: bool) {
     store.begin();
     let mut drafts = BTreeMap::new();
     let mut changed = false;
-    let mut responses = Vec::with_capacity(calls.len());
-    for Call { commands, respond } in calls {
-        let mut replies = Vec::with_capacity(commands.len());
-        for cmd in commands {
-            // An earlier call in this same group can own the ID, even on another key.
-            if let Some((original, reply)) = store.receipt(&cmd.id) {
-                replies.push(if original.key == cmd.key && original.op == cmd.op {
-                    Receipt::Reply(reply)
-                } else {
-                    Receipt::Conflict
-                });
-                continue;
-            }
-            let reply = apply(store, &mut drafts, cmd.key, &cmd.op);
-            store.record(&cmd, &reply);
-            changed = true;
-            replies.push(Receipt::Reply(reply));
-            if !merge {
-                let (value, dirty) = drafts.remove(&cmd.key).unwrap();
-                if dirty {
-                    store.save(cmd.key, &value);
+    let mut responses: Vec<Box<dyn FnOnce()>> = Vec::with_capacity(calls.len());
+    for call in calls {
+        match call {
+            Call::Batch { commands, respond } => {
+                let mut replies = Vec::with_capacity(commands.len());
+                for cmd in commands {
+                    match store.receipt(&cmd.id) {
+                        Some(Saved::Single(old, reply))
+                            if old.key == cmd.key && old.op == cmd.op =>
+                        {
+                            replies.push(Receipt::Reply(reply))
+                        }
+                        Some(_) => replies.push(Receipt::Conflict),
+                        None => {
+                            let reply = apply(store, &mut drafts, cmd.key, &cmd.op);
+                            if !merge {
+                                let (value, dirty) = drafts.remove(&cmd.key).unwrap();
+                                if dirty {
+                                    store.save(cmd.key, &value);
+                                }
+                            }
+                            store.record(&cmd, &reply);
+                            changed = true;
+                            replies.push(Receipt::Reply(reply));
+                        }
+                    }
                 }
+                responses.push(Box::new(move || {
+                    let _ = respond.send(replies);
+                }));
+            }
+            Call::All { id, edits, respond } => {
+                let result = match store.receipt(&id) {
+                    Some(Saved::All(Attempt {
+                        edits: original,
+                        decision,
+                    })) if original == edits => Receipt::Reply(decision),
+                    Some(_) => Receipt::Conflict,
+                    None => {
+                        let decision = decide(store, &mut drafts, &edits, merge);
+                        let attempt = Attempt { edits, decision };
+                        store.record_all(&id, &attempt);
+                        changed = true;
+                        Receipt::Reply(attempt.decision)
+                    }
+                };
+                responses.push(Box::new(move || {
+                    let _ = respond.send(result);
+                }));
             }
         }
-        responses.push((respond, replies));
     }
     commit(store, drafts, changed);
-    for (respond, replies) in responses {
-        let _ = respond.send(replies);
+    for send in responses {
+        send();
     }
 }
 

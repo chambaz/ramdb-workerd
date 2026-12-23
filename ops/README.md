@@ -99,8 +99,41 @@ roll back another command. Intermediate states stay private.
 
 With string IDs, the local owner keeps every receipt in RAM. Budget
 for up to 8,192 commands in one commit and up to 256 queued batches.
-The queue limits calls. You control their size. There is no cross-record
-predicate, transaction rollback, replication or automatic failover.
+The queue limits calls. You control their size. There is no replication
+or automatic failover.
+
+## Reserve several items together
+
+Use `batch` for independent decisions. Use `try_all` when every edit
+must succeed. One ID covers the complete ordered list of 1–256 edits.
+
+```rust
+let result = seats.try_all("trip-1", vec![(7, Op::Book), (8, Op::Book)]).await?;
+match result {
+    Receipt::Reply(Decision::Applied { replies }) => println!("Booked {replies:?}"),
+    Receipt::Reply(Decision::Rejected { index, reason }) => println!("Failed at {index} with {reason:?}"),
+    Receipt::Conflict => println!("Order ID already used"),
+}
+```
+
+Each edit runs the same `Record::apply` rule as a single command.
+Repeated keys see earlier changes in the order. If every edit returns
+`Set`, all records and one receipt commit together. The first `Keep`
+discards the order's changes and saves its zero-based position and reply.
+Use this only when `Keep` means rejection for your operation. Each rule
+can inspect its own record. There is no general predicate over the list.
+
+The writer can still commit other orders in the same group. Retrying a
+declined order after a restock returns the original rejection. Reordering
+the edits, changing even an unvisited line, or using the ID for a single
+command returns `Conflict`. The **whole list and decision** must fit one
+receipt. [Inventory](../inventory/BASKETS.md) tests the maximum size.
+
+Custom `Store` implementations now return `Saved` from `receipt` and
+implement `record_all` for an `Attempt`. Use one ID namespace and the
+same commit barrier for both. Existing single-command receipts still
+load. Older versions can't decode a basket receipt. Don't downgrade a
+directory once you start writing baskets.
 
 ## Automatic disk snapshots
 

@@ -172,16 +172,30 @@ where
             .put(&key.to_be_bytes(), &serde_json::to_vec(state).unwrap())
             .unwrap()
     }
-    fn receipt(&self, id: &str) -> Option<(Command<T::Op>, T::Reply)> {
-        self.db
-            .get(receipt_key(id).as_bytes())
-            .map(|b| serde_json::from_slice(&b).unwrap())
+    fn receipt(&self, id: &str) -> Option<Saved<T::Op, T::Reply>> {
+        self.db.get(receipt_key(id).as_bytes()).map(|b| {
+            // Existing single-command receipts are JSON pairs.
+            if b.starts_with(b"[") {
+                let (command, reply) = serde_json::from_slice(&b).unwrap();
+                Saved::Single(command, reply)
+            } else {
+                Saved::All(serde_json::from_slice(&b).unwrap())
+            }
+        })
     }
     fn record(&mut self, cmd: &Command<T::Op>, reply: &T::Reply) {
         self.db
             .put(
                 receipt_key(&cmd.id).as_bytes(),
                 &serde_json::to_vec(&(cmd, reply)).unwrap(),
+            )
+            .unwrap()
+    }
+    fn record_all(&mut self, id: &str, attempt: &Attempt<T::Op, T::Reply>) {
+        self.db
+            .put(
+                receipt_key(id).as_bytes(),
+                &serde_json::to_vec(attempt).unwrap(),
             )
             .unwrap()
     }
@@ -226,7 +240,7 @@ mod tests {
         let blocked = dir.join("__2.snap.tmp");
         std::fs::create_dir(&blocked).unwrap();
         let (respond, mut rx) = oneshot::channel();
-        let call = Call {
+        let call = Call::Batch {
             commands: vec![Command::new("a", 1, 20)],
             respond,
         };

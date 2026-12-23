@@ -1,0 +1,12 @@
+{"max_us": 304673, "orders": 262144, "p50_us": 382, "p99_us": 917, "rps": 69747.48028846395, "seconds": 3.758472692, "shared": false, "wins": 262144, "mode": "default", "trial": 1}
+{"max_us": 1537, "orders": 262144, "p50_us": 324, "p99_us": 756, "rps": 91190.70747154769, "seconds": 2.874678871, "shared": true, "wins": 131072, "mode": "default", "trial": 1}
+{"max_us": 14053, "orders": 262144, "p50_us": 1077, "p99_us": 8141, "rps": 17482.83513682831, "seconds": 14.994364355, "shared": false, "wins": 262144, "mode": "sqlite", "trial": 1}
+{"max_us": 7493, "orders": 262144, "p50_us": 766, "p99_us": 6096, "rps": 33059.792776917406, "seconds": 7.929390295, "shared": true, "wins": 131072, "mode": "sqlite", "trial": 1}
+{"max_us": 9014, "orders": 262144, "p50_us": 1089, "p99_us": 7153, "rps": 17688.709714205022, "seconds": 14.819848606, "shared": false, "wins": 262144, "mode": "sqlite", "trial": 2}
+{"max_us": 9133, "orders": 262144, "p50_us": 778, "p99_us": 5844, "rps": 32991.61007286936, "seconds": 7.945777712, "shared": true, "wins": 131072, "mode": "sqlite", "trial": 2}
+{"max_us": 328155, "orders": 262144, "p50_us": 382, "p99_us": 888, "rps": 69289.07694283448, "seconds": 3.783338032, "shared": false, "wins": 262144, "mode": "default", "trial": 2}
+{"max_us": 1828, "orders": 262144, "p50_us": 320, "p99_us": 707, "rps": 92833.26309420518, "seconds": 2.823815422, "shared": true, "wins": 131072, "mode": "default", "trial": 2}
+{"max_us": 298508, "orders": 262144, "p50_us": 380, "p99_us": 870, "rps": 70440.15485912705, "seconds": 3.7215136810000002, "shared": false, "wins": 262144, "mode": "default", "trial": 3}
+{"max_us": 1615, "orders": 262144, "p50_us": 324, "p99_us": 705, "rps": 91487.2238903602, "seconds": 2.865361838, "shared": true, "wins": 131072, "mode": "default", "trial": 3}
+{"max_us": 10847, "orders": 262144, "p50_us": 1105, "p99_us": 8936, "rps": 17037.359060398732, "seconds": 15.386422219, "shared": false, "wins": 262144, "mode": "sqlite", "trial": 3}
+{"max_us": 8336, "orders": 262144, "p50_us": 791, "p99_us": 5864, "rps": 32513.597135680884, "seconds": 8.062596055, "shared": true, "wins": 131072, "mode": "sqlite", "trial": 3}

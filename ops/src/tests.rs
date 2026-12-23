@@ -103,7 +103,7 @@ async fn restart_with_rejections_and_conflicts() {
 struct Probe {
     stock: u32,
     saves: u32,
-    ids: BTreeMap<String, (u32, i32, Option<u32>)>,
+    ids: BTreeMap<String, Saved<i32, Option<u32>>>,
     fail: bool,
 }
 impl Store<Count> for Probe {
@@ -114,13 +114,22 @@ impl Store<Count> for Probe {
         self.stock = state.0;
         self.saves += 1;
     }
-    fn receipt(&self, id: &str) -> Option<(Command<i32>, Option<u32>)> {
-        self.ids
-            .get(id)
-            .map(|&(k, d, r)| (Command::new(id, k, d), r))
+    fn receipt(&self, id: &str) -> Option<Saved<i32, Option<u32>>> {
+        self.ids.get(id).cloned()
     }
     fn record(&mut self, c: &Command<i32>, r: &Option<u32>) {
-        assert!(self.ids.insert(c.id.clone(), (c.key, c.op, *r)).is_none());
+        assert!(
+            self.ids
+                .insert(c.id.clone(), Saved::Single(c.clone(), *r))
+                .is_none()
+        );
+    }
+    fn record_all(&mut self, id: &str, attempt: &Attempt<i32, Option<u32>>) {
+        assert!(
+            self.ids
+                .insert(id.into(), Saved::All(attempt.clone()))
+                .is_none()
+        );
     }
     fn commit(&mut self, changed: bool) {
         assert!(changed);
@@ -136,11 +145,11 @@ fn pending_declines_and_conflicts_span_calls() {
         drop(rx);
         let (respond, mut rx) = oneshot::channel();
         let calls = vec![
-            Call {
+            Call::Batch {
                 commands: vec![Command::new("a", 0, -1), Command::new("b", 0, 3)],
                 respond: tx,
             },
-            Call {
+            Call::Batch {
                 commands: vec![
                     Command::new("a", 0, -1),
                     Command::new("b", 1, 3),
@@ -171,7 +180,7 @@ fn pending_declines_and_conflicts_span_calls() {
 #[test]
 fn failed_commit_cannot_release_a_reply() {
     let (respond, mut rx) = oneshot::channel();
-    let calls = vec![Call {
+    let calls = vec![Call::Batch {
         commands: vec![Command::new("a", 1, 3)],
         respond,
     }];
@@ -311,7 +320,11 @@ async fn full_queue_rejects_work_without_exposing_or_cancelling_pending_calls() 
     let (table, view) = Table::<Gate>::open(&dir).unwrap();
     let enqueue = |commands| {
         let (respond, rx) = oneshot::channel();
-        table.0.tx.try_send(Call { commands, respond }).unwrap();
+        table
+            .0
+            .tx
+            .try_send(Call::Batch { commands, respond })
+            .unwrap();
         rx
     };
     let mut pending = enqueue(vec![
@@ -489,4 +502,137 @@ async fn automatic_snapshot_preserves_old_views_and_replays_the_tail() {
     assert_eq!(view.snapshot().unwrap().lsn(), 3);
     drop((old, at_commit, reader, table, view));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn atomic_decisions_survive_restock_and_restart() {
+    use Decision::*;
+    let dir = std::env::temp_dir().join(format!("ops-all-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (table, view) = Table::open_seeded(&dir, [(1, Count(4)), (2, Count(2))]).unwrap();
+    let before = view.snapshot().unwrap();
+    for edits in [vec![], vec![(1, -1); 257]] {
+        assert_eq!(table.try_all("order", edits).await, Err(Error::Invalid));
+    }
+    let declined = vec![(1, -1), (2, -3), (1, -1)];
+    let rejection = || {
+        Reply(Rejected {
+            index: 1,
+            reason: None,
+        })
+    };
+    assert_eq!(
+        table.try_all("no", declined.clone()).await.unwrap(),
+        rejection()
+    );
+    assert_eq!(view.get(1), Ok(Count(4)));
+    assert_eq!(table.submit("add", 2, 4).await, Ok(Reply(Some(6))));
+    let order = vec![(1, -1), (2, -3), (1, -2)];
+    let success = || {
+        Reply(Applied {
+            replies: vec![Some(3), Some(3), Some(1)],
+        })
+    };
+    assert_eq!(
+        table.try_all("order", order.clone()).await.unwrap(),
+        success()
+    );
+    assert_eq!((before.get(1), before.get(2)), (Count(4), Count(2)));
+    drop((table, view, before));
+    let (table, view) = Table::<Count>::open(&dir).unwrap();
+    assert_eq!(
+        table.try_all("order", order.clone()).await.unwrap(),
+        success()
+    );
+    assert_eq!(table.try_all("no", declined).await.unwrap(), rejection());
+    assert_eq!(table.try_all("no", order.clone()).await, Ok(Conflict));
+    assert_eq!(table.submit("order", 1, -1).await, Ok(Conflict));
+    assert_eq!(table.try_all("add", vec![(2, 4)]).await, Ok(Conflict));
+    assert_eq!((view.get(1), view.get(2)), (Ok(Count(1)), Ok(Count(3))));
+    drop((table, view));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn same_group_decisions_read_preceding_writes_and_wait_for_commit() {
+    for merge in [false, true] {
+        for fail in [false, true] {
+            let mut store = Probe {
+                fail,
+                ..Default::default()
+            };
+            let (respond, mut first) = oneshot::channel();
+            let mut calls = vec![Call::Batch {
+                commands: vec![Command::new("stock", 1, 5)],
+                respond,
+            }];
+            let mut receivers = vec![];
+            for (id, units) in [("no", 4), ("yes", 2), ("yes", 2), ("left", 1)] {
+                let (respond, rx) = oneshot::channel();
+                receivers.push(rx);
+                calls.push(Call::All {
+                    id: id.into(),
+                    edits: vec![(1, -2), (1, -units)],
+                    respond,
+                });
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                publish(&mut store, calls, merge)
+            }));
+            assert_eq!(result.is_err(), fail);
+            if fail {
+                assert!(first.try_recv().is_err());
+                for mut rx in receivers {
+                    assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+                }
+            } else {
+                assert_eq!(first.try_recv().unwrap(), [Reply(Some(5))]);
+                let results: Vec<_> = receivers
+                    .into_iter()
+                    .map(|mut r| r.try_recv().unwrap())
+                    .collect();
+                assert_eq!(
+                    results[0],
+                    Reply(Decision::Rejected {
+                        index: 1,
+                        reason: None
+                    })
+                );
+                assert_eq!(
+                    results[1],
+                    Reply(Decision::Applied {
+                        replies: vec![Some(3), Some(1)]
+                    })
+                );
+                assert_eq!(results[2], results[1]);
+                assert_eq!(
+                    results[3],
+                    Reply(Decision::Rejected {
+                        index: 0,
+                        reason: None
+                    })
+                );
+                assert_eq!(store.stock, 1);
+                assert_eq!(store.saves, if merge { 1 } else { 2 });
+            }
+        }
+    }
+}
+
+#[test]
+fn saved_decisions_preserve_wide_json_integers() {
+    let applied = Decision::Applied {
+        replies: vec![u128::MAX],
+    };
+    let rejected = Decision::Rejected {
+        index: 0,
+        reason: u128::MAX,
+    };
+    for decision in [applied, rejected] {
+        let bytes = serde_json::to_vec(&decision).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Decision<u128>>(&bytes).unwrap(),
+            decision
+        );
+    }
 }

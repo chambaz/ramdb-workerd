@@ -30,6 +30,15 @@ def check(mode, root, direct=False):
     def reserve(i, units=1):
         return dict(id=f"buy-{i}", sku=0, op="reserve", units=units, cents=100)
 
+    def line(sku, units=1):
+        return dict(sku=sku, units=units, cents=100 + sku * 48271 % 10007)
+
+    def order(name, *items):
+        return post(url, "basket", dict(id=name, items=items))
+
+    def race(i):
+        return order(f"cart-{i}", line(10), line(11), line(12))
+
     with serve(mode, root, free_port(), direct) as (url, children):
         assert post(url, "quote", {"ids": list(range(1024)), "units": 16}) == {
             "sku": 0,
@@ -38,6 +47,36 @@ def check(mode, root, direct=False):
         }
         overflow = dict(id="overflow", op="restock", sku=0, units=1_000_000_000)
         assert submit(overflow) == [{"status": "overflow"}]
+        declined = {"status": "rejected", "index": 1, "reason": {"status": "unavailable"}}
+        assert order("repeat", line(5, 9), line(5, 8)) == declined
+        assert quote(5)["stock"] == 16
+        assert order("two", line(5, 9), line(5, 7)) == {"status":"reserved", "remaining":[7, 0]}
+        assert order("overflow", line(5)) == {"status":"conflict"}
+        assert submit(dict(overflow, id="two")) == [{"status":"conflict"}]
+        wrong = dict(line(7), cents=1)
+        assert order("price", line(6), wrong, line(8)) == {
+            "status":"rejected", "index":1, "reason":{"status":"requote"}
+        }
+        assert order("price", line(6), wrong, line(9)) == {"status":"conflict"}
+        assert quote(6)["stock"] == 16
+        for bad in ([], [line(6)] * 257, [line(6), line(7, 0)], [wrong, line(2097152)],
+                    [line(6), [7,1,1]], [dict(line(6), op="restock")]):
+            try:
+                order("invalid", *bad)
+            except urllib.error.HTTPError as e:
+                assert e.code in (400, 422)
+                e.close()
+            else:
+                raise AssertionError("invalid basket admitted")
+        assert order("invalid", line(6)) == {"status":"reserved", "remaining":[15]}
+        with futures.ThreadPoolExecutor(32) as pool:
+            baskets = list(pool.map(race, range(32)))
+        wins = sorted(r["remaining"] for r in baskets if r["status"] == "reserved")
+        assert wins == [[n,n,n] for n in range(16)]
+        assert baskets.count({"status":"rejected","index":0,"reason":{"status":"unavailable"}}) == 16
+        assert all(quote(i) is None for i in (10,11,12))
+        for i in (10,11,12):
+            assert submit(dict(id=f"refill-{i}", op="restock", sku=i, units=16))[0]["remaining"] == 16
         # Two equal-priced SKUs. Once we drain one, each published version
         # must have a winner, even while one batch moves the entire stock.
         pair = {"ids": [20014, 10007], "units": 16}
@@ -123,6 +162,8 @@ def check(mode, root, direct=False):
         # It may or may not have committed. A prefix cannot be visible.
         delivery = [dict(id=f"box-{i}", sku=2, op="restock", units=1) for i in range(256)]
         pending = client.HTTPConnection(url.removeprefix("http://"), timeout=10)
+        cart = dict(id="uncertain", items=[line(i) for i in range(100,356)])
+        other = client.HTTPConnection(url.removeprefix("http://"), timeout=10)
         try:
             pending.request(
                 "POST",
@@ -130,15 +171,32 @@ def check(mode, root, direct=False):
                 json.dumps(delivery),
                 {"Content-Type": "application/json"},
             )
+            other.request("POST", "/api/basket", json.dumps(cart), {"Content-Type": "application/json"})
             for child in children:
                 child.kill()
         finally:
             pending.close()
+            other.close()
     with socket.socket() as check_port:
         assert check_port.connect_ex(("127.0.0.1", int(url.rsplit(":", 1)[1]))) != 0, (
             "old server survived"
         )
     with serve(mode, root, free_port(), direct) as (url, _):
+        assert [race(i) for i in range(32)] == baskets
+        assert order("price", line(6), wrong, line(8)) == {
+            "status":"rejected", "index":1, "reason":{"status":"requote"}
+        }
+        assert order("price", line(6), wrong, line(9)) == {"status":"conflict"}
+        assert order("overflow", line(5)) == {"status":"conflict"}
+        assert submit(dict(overflow, id="two")) == [{"status":"conflict"}]
+        assert all(quote(i)["stock"] == 16 for i in (10,11,12))
+        assert order("repeat", line(5, 9), line(5, 8)) == declined
+        assert order("two", line(5, 9), line(5, 7)) == {"status":"reserved", "remaining":[7,0]}
+        assert quote(5) is None
+        stock = {quote(i)["stock"] for i in range(100,356)}
+        assert stock in ({15}, {16})
+        assert post(url, "basket", cart) == {"status":"reserved", "remaining":[15]*256}
+        assert all(quote(i)["stock"] == 15 for i in range(100,356))
         assert quote()["stock"] == 10
         assert quote(2)["stock"] in (16, 272)
         assert submit(*delivery) == [

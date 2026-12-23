@@ -8,8 +8,9 @@ use axum::{
     response::Html,
     routing::{get, post},
 };
-use model::{OFFERS, Offer, Outcome, Request, Search};
-use ramdb_ops::{Error, Receipt, Table, View};
+use model::{Basket, OFFERS, Offer, Outcome, Request, Search};
+use ramdb_ops::{Decision, Error, Receipt, Table, View};
+use serde_json::{Value, json};
 
 #[derive(Clone)]
 enum Catalog {
@@ -73,10 +74,7 @@ async fn changes(
                 .ok_or(StatusCode::BAD_REQUEST)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let replies = app.table.batch(changes).await.map_err(|e| match e {
-        Error::Invalid => StatusCode::BAD_REQUEST,
-        Error::Busy | Error::Closed => StatusCode::SERVICE_UNAVAILABLE,
-    })?;
+    let replies = app.table.batch(changes).await.map_err(status)?;
     Ok(Json(
         replies
             .into_iter()
@@ -87,6 +85,42 @@ async fn changes(
             .collect(),
     ))
 }
+fn status(e: Error) -> StatusCode {
+    match e {
+        Error::Invalid => StatusCode::BAD_REQUEST,
+        Error::Busy | Error::Closed => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
+async fn basket(
+    State(app): State<App>,
+    Json(body): Json<serde_json::Map<String, Value>>,
+) -> Result<Json<Value>, StatusCode> {
+    let (id, edits) = serde_json::from_value::<Basket>(body.into())
+        .ok()
+        .and_then(Basket::edits)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let result = app.table.try_all(id, edits).await.map_err(status)?;
+    Ok(Json(match result {
+        Receipt::Reply(Decision::Applied { replies }) => {
+            let remaining: Vec<_> = replies
+                .into_iter()
+                .map(|reply| {
+                    let Outcome::Applied(left) = reply else {
+                        unreachable!()
+                    };
+                    left
+                })
+                .collect();
+            json!({"status":"reserved", "remaining":remaining})
+        }
+        Receipt::Reply(Decision::Rejected { index, reason }) => {
+            json!({"status":"rejected", "index":index, "reason":reason})
+        }
+        Receipt::Conflict => json!({"status":"conflict"}),
+    }))
+}
+
 fn main() {
     // A failed writer must never leave the HTTP server answering from an old Reader.
     let report = std::panic::take_hook();
@@ -125,6 +159,7 @@ fn main() {
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
         .route("/api/quote", post(quote))
         .route("/api/changes", post(changes))
+        .route("/api/basket", post(basket))
         .layer(DefaultBodyLimit::max(65536))
         .with_state(state);
     tokio::runtime::Builder::new_multi_thread()

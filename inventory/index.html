@@ -42,6 +42,12 @@ h2{font-size:20px;letter-spacing:-.5px}
 #note{margin-top:14px}
 footer{border-top:1px dashed #cbd4cf}
 #error{color:#a43511;margin-top:16px}
+#basketLines{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-top:18px}
+#basketLines div{padding:14px;background:#f0f2ef;border-radius:10px}
+#basketLines b{display:block;margin:5px 0;font-size:18px}
+#basketLines input{width:74px;font:inherit;padding:4px 6px;border:1px solid #cbd4cf;border-radius:6px}
+#decision{display:block;margin-top:16px;line-height:1.6}
+#decision[data-status=rejected]{color:#913f13}
 main{padding-bottom:40px}
 @media(max-width:760px){
  #offer{grid-template-columns:1fr}#shelf svg{width:100%}#cells{grid-template-columns:repeat(8,1fr)}
@@ -84,11 +90,23 @@ main{padding-bottom:40px}
 </section>
 <footer><span id="replayNote">Replay the same request IDs to check the results.</span><button id="replay" disabled>Replay requests</button></footer>
 </article>
+<article>
+<section>
+<div class="row"><h2>Reserve a basket</h2><button id="sample">Pick three offers</button></div>
+<p>One order reserves all three items. Try asking for more than the last seller has.</p>
+<div id="basketLines"></div>
+<output id="decision" aria-live="polite"></output>
+</section>
+<footer><button class="primary" id="checkout">Reserve basket</button>
+<button id="short">Ask for one too many</button>
+<button id="retryOrder" disabled>Replay order</button></footer>
+</article>
 <p id="error" role="alert"></p>
 </main>
 <script>
 const el = id => document.getElementById(id);
 let item, last, busy = false, version = 0;
+let basket = [], order, decision;
 async function post(route, body) {
   const response = await fetch('/api/' + route, {
     method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
@@ -107,6 +125,60 @@ function buttons() {
   for (const id of ['one','race','fill','mix','search','replay','size']) {
     el(id).disabled = busy || (id === 'replay' ? !last : !!pending || (!item && id !== 'search' && id !== 'size'));
   }
+  const uncertain = order && !decision;
+  el('sample').disabled = busy || !!uncertain;
+  el('checkout').disabled = el('short').disabled = busy || !!uncertain || basket.length !== 3;
+  el('retryOrder').disabled = busy || !order;
+  // Disabled inputs skip constraint validation. Lock only a captured order.
+  for (const input of el('basketLines').querySelectorAll('input')) input.disabled = !!uncertain;
+}
+function drawBasket() {
+  el('basketLines').replaceChildren(...basket.map(({sku, cents, stock}, i) => {
+    const card = document.createElement('div');
+    card.innerHTML = '<small class="mono"></small><b></b><label>Qty <input type="number" min="1" max="1000000000" required></label>';
+    card.querySelector('small').textContent = 'SKU ' + sku;
+    card.querySelector('b').textContent = '$' + (cents / 100).toFixed(2) + ' · ' + stock + ' left';
+    const input = card.querySelector('input');
+    input.value = order?.items[i].units ?? 1;
+    input.setAttribute('aria-label', 'Quantity for SKU ' + sku);
+    return card;
+  }));
+}
+async function sampleBasket() {
+  const ids = new Set();
+  while (ids.size < 3) ids.add(Math.floor(Math.random()*2097152));
+  const offers = await Promise.all([...ids].map(sku => quote([sku])));
+  if (offers.includes(null)) throw Error('An offer sold out. Pick three more.');
+  basket = offers;
+  order = decision = undefined;
+  drawBasket();
+  el('decision').textContent = '';
+}
+async function checkout(replay, short) {
+  if (!replay) {
+    const inputs = [...el('basketLines').querySelectorAll('input')];
+    if (short) inputs[2].value = basket[2].stock + 1;
+    if (!inputs.every(input => input.reportValidity())) return;
+    order = {id:crypto.randomUUID(), items:basket.map(({sku,cents}, i) =>
+      ({sku, cents, units:inputs[i].valueAsNumber}))};
+    decision = undefined;
+    buttons();
+  }
+  const label = el('decision');
+  label.textContent = 'Awaiting receipt. If the reply is lost, replay this order.';
+  const result = await post('basket', order);
+  if (decision && JSON.stringify(decision) !== JSON.stringify(result)) throw Error('Replay mismatch');
+  decision = result;
+  label.dataset.status = result.status;
+  const text = result.status === 'reserved'
+    ? 'Reserved all three. Units left at checkout were ' + result.remaining.join(', ') + '.'
+    : result.status === 'rejected'
+    ? 'Item ' + (result.index + 1) + (result.reason.status === 'requote' ? ' changed price.' : ' has too little stock.') + ' Nothing reserved.'
+    : 'Order ID conflict.';
+  label.textContent = (replay ? 'Original receipt · ' : '') + text + ' Order ' + order.id.slice(0,8);
+  const fresh = await Promise.all(basket.map(o => quote([o.sku])));
+  basket.forEach((o,i) => o.stock = fresh[i]?.stock ?? 0);
+  drawBasket();
 }
 function show() {
   el('sku').textContent = 'SKU ' + String(item.sku).padStart(7,'0');
@@ -205,7 +277,11 @@ el('mix').onclick = action(() => {
 });
 el('replay').onclick = action(send);
 el('search').onclick = action(search);
-el('search').click();
+el('sample').onclick = action(sampleBasket);
+el('checkout').onclick = action(() => checkout(false, false));
+el('short').onclick = action(() => checkout(false, true));
+el('retryOrder').onclick = action(() => checkout(true, false));
+action(async () => { await search(); await sampleBasket(); })();
 setInterval(async () => {
   if (!busy && item) {
     try {await refresh();}

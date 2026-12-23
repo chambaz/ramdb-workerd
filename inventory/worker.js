@@ -36,6 +36,38 @@ export class Inventory extends DurableObject {
     return rows.toArray()[0] ?? null;
   }
 
+  basket({id, items}) {
+    return this.ctx.storage.transactionSync(() => {
+      const input = JSON.stringify(items.map(i => [i.sku, i.units, i.cents]));
+      const prior = this.sql.exec("SELECT data FROM receipts WHERE id=?", id).toArray()[0];
+      if (prior) {
+        const saved = JSON.parse(prior.data);
+        return saved.input === input ? saved.result : {status:"conflict"};
+      }
+      const drafts = new Map();
+      const remaining = [];
+      let result = {status:"reserved", remaining};
+      for (const [index, {sku, units, cents}] of items.entries()) {
+        if (!drafts.has(sku))
+          drafts.set(sku, this.sql.exec("SELECT cents,stock FROM offers WHERE sku=?", sku).one());
+        const offer = drafts.get(sku);
+        if (offer.cents !== cents || offer.stock < units) {
+          result = {status:"rejected", index,
+            reason:{status:offer.cents !== cents ? "requote" : "unavailable"}};
+          break;
+        }
+        offer.stock -= units;
+        remaining.push(offer.stock);
+      }
+      if (result.status === "reserved") {
+        for (const [sku, {stock}] of drafts)
+          this.sql.exec("UPDATE offers SET stock=? WHERE sku=?", stock, sku);
+      }
+      this.sql.exec("INSERT INTO receipts VALUES(?,?)", id, JSON.stringify({input, result}));
+      return result;
+    });
+  }
+
   changes(commands) {
     return this.ctx.storage.transactionSync(() => {
       const drafts = new Map();
@@ -72,7 +104,7 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === "/" && request.method === "GET")
       return new Response(page, {headers: {"content-type": "text/html; charset=utf-8"}});
-    if (request.method !== "POST" || !["/api/quote", "/api/changes"].includes(path))
+    if (request.method !== "POST" || !["/api/quote", "/api/changes", "/api/basket"].includes(path))
       return new Response(null, {status:404});
     const bad = () => new Response("Invalid request", {status:400});
     if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return bad();
@@ -89,6 +121,14 @@ export default {
     try { body = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(bytes.subarray(0,used))); }
     catch { return bad(); }
     const pool = ctx.exports.Inventory.getByName("inventory");
+    if (path === "/api/basket") {
+      if (!fields(body, ["id","items"]) || typeof body.id !== "string" ||
+          !/^[a-zA-Z0-9-]{1,64}$/.test(body.id) || !Array.isArray(body.items) ||
+          !integer(body.items.length, 1, 256) || !body.items.every(i =>
+            fields(i, ["sku","units","cents"]) && sku(i.sku) && units(i.units) &&
+            integer(i.cents, 1, 4294967295))) return bad();
+      return Response.json(await pool.basket(body));
+    }
     if (path === "/api/quote") {
       if (!fields(body, ["ids","units"]) || !units(body.units) || !Array.isArray(body.ids) ||
           !integer(body.ids.length, 1, 1024) || !body.ids.every(sku)) return bad();

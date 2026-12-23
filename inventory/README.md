@@ -37,6 +37,13 @@ Open [localhost](http://127.0.0.1:8787). Each new store starts with
    Hover over a receipt to see how many units remained at that point.
 3. With zero left, click **Try a mixed batch**. Watch what happens to
    the second request for two units. Replay that batch too.
+4. In **Reserve a basket**, click **Ask for one too many**. The third
+   line fails and all three counts stay put. Change the last quantity
+   to one and reserve the basket. Click **Replay order** to see the
+   saved receipt without buying anything twice.
+
+See [basket orders](BASKETS.md) for the typed API, the equivalent SQLite
+transaction and the hog1 comparison.
 
 Use Ctrl-C to stop. Restart with the same mode and directory to keep
 stock and receipts. To start fresh, pass `--data` with a new directory.
@@ -127,6 +134,8 @@ Neither path promises that concurrent HTTP replies arrive in order.
   `[{"id":"order-1","op":"reserve","sku":0,"units":1,"cents":100}]`.
   Omit cents for `restock`. Use positive integer units and IDs of 1–64
   ASCII letters, digits or hyphens. Both endpoints accept JSON up to 64 KiB.
+- `POST /api/basket` takes one order ID and 1–256 items. All reservations
+  succeed together or none do. The same 64 KiB request limit applies.
 - A malformed request applies nothing. Valid commands return individual
   decisions in array order. An unavailable item, price mismatch or
   stock overflow doesn't undo other commands. Repeat an ID with the same

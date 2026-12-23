@@ -109,6 +109,10 @@ one request, then lets 32 buyers compete for 16 units. Each buyer sends
 a reservation and an order ID. If the reply gets lost, the same order
 gets the same answer after a restart.
 
+For a [shopping basket](inventory/BASKETS.md), one order ID covers
+several items. If the last one is sold out, the first two stay in stock.
+Retry the same order after a restock and you get the original refusal.
+
 You can [write the reservation rule in Rust](inventory/src/model.rs).
 The [typed operations prototype](ops/README.md) runs the rules in order,
 combines writes to the same item and saves each buyer's result. Run it
