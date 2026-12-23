@@ -86,7 +86,7 @@ function projectConfig() {
   return cfg;
 }
 
-function releaseConfig(cfg) {
+function releaseConfig(cfg, httpsProxy) {
   const bindings = ['(name="STORE", service="objects")'];
   for (const [key, value] of Object.entries(cfg.vars)) {
     if (key === "STORE") throw Error("STORE already exists in Wrangler vars.");
@@ -119,12 +119,12 @@ const config :Workerd.Config = (
     (name="state", disk=(writable=true)),
     (name="objects", external=(http=()))
   ],
-  sockets=[(name="front", http=(), service="app")]
+  sockets=[(name="front", http=(${httpsProxy ? 'forwardedProtoHeader="X-Forwarded-Proto"' : ""}), service="app")]
 );`;
   return capnp;
 }
 
-export function compile(entry, release = false) {
+export function compile(entry, release = false, httpsProxy = false) {
   const tmp = mkdtempSync("/tmp/ramdb-build-");
   try {
     const cfg = entry
@@ -159,7 +159,7 @@ export function compile(entry, release = false) {
       }
     }
     const conf = join(tmp, "worker.capnp");
-    if (release) writeFileSync(conf, releaseConfig(cfg));
+    if (release) writeFileSync(conf, releaseConfig(cfg, httpsProxy));
     else copyFileSync(join(here, "worker.capnp"), conf);
     return execFileSync(workerd(), ["compile", "--config-only", conf], {
       cwd: tmp,
@@ -171,13 +171,13 @@ export function compile(entry, release = false) {
   }
 }
 
-export function build(entry, target = local) {
+export function build(entry, target = local, { directory = ".", httpsProxy = false } = {}) {
   if (!/^(darwin|linux)-(arm64|x64)$/.test(target) || !existsSync(join(here, "run-" + target)))
     throw Error("This package does not include a launcher for " + target);
   const name = "ramdb-" + target;
-  const output = resolve(name + ".tar.gz");
+  const output = resolve(directory, name + ".tar.gz");
   if (existsSync(output)) throw Error("Move the existing release first: " + output);
-  const app = compile(entry, true);
+  const app = compile(entry, true, httpsProxy);
   const tmp = mkdtempSync(resolve(".ramdb-build-"));
   try {
     const dir = join(tmp, name);
@@ -199,7 +199,7 @@ export function build(entry, target = local) {
       env: { PATH: process.env.PATH, COPYFILE_DISABLE: "1" },
     });
     linkSync(archive, output);
-    console.log("Built " + output);
+    if (directory === ".") console.log("Built " + output);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

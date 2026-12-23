@@ -18,7 +18,7 @@ use tokio::{
     signal::unix::{SignalKind, signal},
 };
 
-const USAGE: &str = "Usage: ./run init empty | status | start EPOCH:LSN";
+const USAGE: &str = "Usage: ./run check | init empty | status | start EPOCH:LSN";
 
 fn setting(name: &str) -> io::Result<String> {
     env::var(name)
@@ -57,18 +57,31 @@ async fn run() -> io::Result<()> {
         .prefix("ramdb-run-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")?;
-    let bucket = setting("RAMDB_BUCKET")?;
-    let prefix = setting("RAMDB_PREFIX")?;
     let mut owner = Command::new(root.join("objectd"));
     owner
         .kill_on_drop(true)
         .env("TMPDIR", scratch.path())
+        .env_remove("NOTIFY_SOCKET")
         .stdin(Stdio::null());
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut hup = signal(SignalKind::hangup())?;
     let mut host = Supervisor::default();
     let work = async {
+        if args == ["check"] {
+            let state = scratch.path().join("state");
+            fs::create_dir(&state)?;
+            return load_worker(
+                &root,
+                &scratch.path().join("store"),
+                &state,
+                false,
+                &mut host.web,
+            )
+            .await;
+        }
+        let bucket = setting("RAMDB_BUCKET")?;
+        let prefix = setting("RAMDB_PREFIX")?;
         match args.as_slice() {
             [cmd] if cmd == "status" => {
                 owner.args(["--position", &bucket, &prefix]);
@@ -114,6 +127,55 @@ async fn run() -> io::Result<()> {
     }
 }
 
+// Check a release in a private scratch directory before stopping a working VM.
+// The same control event gates the real startup and the offline check.
+async fn load_worker(
+    root: &Path,
+    socket: &Path,
+    state: &Path,
+    direct: bool,
+    web: &mut Option<Child>,
+) -> io::Result<()> {
+    let front = socket.with_file_name("http");
+    // Give workerd a dedicated control socket as fd 0. Worker logs cannot
+    // impersonate a listen event.
+    let (control, child_fd) = StdStream::pair()?;
+    control.set_nonblocking(true)?;
+    let mut events = BufReader::new(UnixStream::from_std(control)?).lines();
+    let mut engine = Command::new(root.join("workerd"));
+    if direct {
+        tie_to_launcher(&mut engine);
+    }
+    *web = Some(
+        engine
+            .env_clear()
+            .args(["serve", "-b"])
+            .arg(root.join("app.bin"))
+            .arg("-s")
+            .arg(format!("front=unix:{}", front.display()))
+            .arg("-d")
+            .arg(format!("state={}", state.display()))
+            .arg("-e")
+            .arg(format!("objects=unix:{}", socket.display()))
+            .arg("--control-fd=0")
+            .stdin(Stdio::from(OwnedFd::from(child_fd)))
+            .kill_on_drop(true)
+            .spawn()?,
+    );
+    // Command retains the child's end of the control channel after spawn.
+    // Close our copy so a module load failure yields EOF before the claim.
+    drop(engine);
+    let line = events
+        .next_line()
+        .await?
+        .ok_or_else(|| io::Error::other("workerd exited before listening"))?;
+    let event: serde_json::Value = serde_json::from_str(&line)?;
+    if event["event"] != "listen" || event["socket"] != "front" {
+        return Err(io::Error::other("Unexpected workerd startup event"));
+    }
+    Ok(())
+}
+
 async fn serve(
     root: &Path,
     socket: &Path,
@@ -145,43 +207,12 @@ async fn serve(
     );
     owner.arg(cache.path());
 
-    // Give workerd a dedicated control socket as fd 0. Worker logs cannot
-    // impersonate a listen event. The public listener stays queued.
-    let (control, child_fd) = StdStream::pair()?;
-    control.set_nonblocking(true)?;
-    let mut events = BufReader::new(UnixStream::from_std(control)?).lines();
-    let mut engine = Command::new(root.join("workerd"));
-    if matches!(ingress, Ingress::Direct(_)) {
-        tie_to_launcher(&mut engine);
+    let direct = matches!(ingress, Ingress::Direct(_));
+    if direct {
         tie_to_launcher(&mut owner);
     }
-    let worker = host.web.insert(
-        engine
-            .env_clear()
-            .args(["serve", "-b"])
-            .arg(root.join("app.bin"))
-            .arg("-s")
-            .arg(format!("front=unix:{}", front.display()))
-            .arg("-d")
-            .arg(format!("state={}", state.display()))
-            .arg("-e")
-            .arg(format!("objects=unix:{}", socket.display()))
-            .arg("--control-fd=0")
-            .stdin(Stdio::from(OwnedFd::from(child_fd)))
-            .kill_on_drop(true)
-            .spawn()?,
-    );
-    // Command retains the child's end of the control channel after spawn.
-    // Close our copy so a module load failure yields EOF before the claim.
-    drop(engine);
-    let line = events
-        .next_line()
-        .await?
-        .ok_or_else(|| io::Error::other("workerd exited before listening"))?;
-    let event: serde_json::Value = serde_json::from_str(&line)?;
-    if event["event"] != "listen" || event["socket"] != "front" {
-        return Err(io::Error::other("Unexpected workerd startup event"));
-    }
+    load_worker(root, socket, &state, direct, &mut host.web).await?;
+    let worker = host.web.as_mut().unwrap();
     let store = host.db.insert(owner.stdout(Stdio::piped()).spawn()?);
     let mut ready = BufReader::new(store.stdout.take().unwrap()).lines();
     tokio::select! {
@@ -196,6 +227,7 @@ async fn serve(
         Ingress::Direct(endpoint) => {
             std::os::unix::fs::symlink(&front, &endpoint.socket)?;
             endpoint.published = true;
+            notify_ready()?;
             host.listening = true;
             println!("Listening on unix:{}", endpoint.socket.display());
             return tokio::select! {
@@ -205,6 +237,7 @@ async fn serve(
         }
         Ingress::Relay(listener) => listener,
     };
+    notify_ready()?;
     host.listening = true;
     println!("Listening on http://{}", listener.local_addr()?);
     // Each active connection holds two sockets. Leave excess clients queued
@@ -231,6 +264,15 @@ async fn serve(
             }
         }
     }
+}
+
+// The VM service uses systemd Type=notify with a filesystem socket.
+// A successful TCP connect alone would also pass before activation.
+fn notify_ready() -> io::Result<()> {
+    if let Some(path) = env::var_os("NOTIFY_SOCKET") {
+        std::os::unix::net::UnixDatagram::unbound()?.send_to(b"READY=1", path)?;
+    }
+    Ok(())
 }
 
 // Reserve an entire private directory. Two launchers cannot both proceed

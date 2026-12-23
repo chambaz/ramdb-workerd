@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { accessSync, existsSync } from "node:fs";
 import { build, compile } from "./build.mjs";
+import { vm } from "./vm.mjs";
 import { admin, start, supervise } from "./hosts.mjs";
 
 process.umask(0o077);
 const [command, arg, entry, ...extra] = process.argv.slice(2);
 const help = `Usage: ramdb-workerd dev [worker.ts|js]
        ramdb-workerd build [worker.ts|js] [--target linux-x64]
+       ramdb-workerd deploy HOST (--init | --at EPOCH:LSN) [--env-file PATH]
+       ramdb-workerd status|stop|ca HOST
        ramdb-workerd init local|empty
        ramdb-workerd status
        ramdb-workerd start EPOCH:LSN [worker.ts|js]
@@ -18,6 +21,8 @@ Verify the expected position before a takeover. See the package README.`;
 
 supervise(command, async () => {
   if (!command || ["--help", "-h"].includes(command)) return console.log(help);
+  if (["deploy", "stop", "ca"].includes(command) || (command === "status" && arg))
+    return vm(process.argv.slice(2), build);
   if (command === "build") {
     const args = process.argv.slice(3);
     const file = args[0]?.startsWith("-") ? undefined : args.shift();

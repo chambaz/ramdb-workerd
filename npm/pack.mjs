@@ -85,6 +85,9 @@ try {
     "LICENSE",
     "npm/README.md",
     "npm/cli.mjs",
+    "npm/vm.mjs",
+    "npm/vm.py",
+    "npm/VM.md",
     "npm/build.mjs",
     "npm/RUN.md",
     "npm/wrangler.mjs",
@@ -94,7 +97,7 @@ try {
     copyFileSync(file, join(stage, basename(file)));
   const meta = {
     name: "ramdb-workerd",
-    version: "0.1.0-preview.5",
+    version: "0.1.0-preview.6",
     private: true,
     type: "module",
     license: root.license,

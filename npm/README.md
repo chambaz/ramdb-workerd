@@ -5,6 +5,9 @@ It starts stock workerd and a Rust storage process, then connects them
 through a private service binding called `STORE`. Use Node 22.19+ and
 npm. The package includes the storage executable. You don't need Rust.
 
+On a fresh Ubuntu VM, [deploy over SSH with HTTPS](VM.md) using
+`npx ramdb-workerd deploy HOST --init`.
+
 Already using `STORE`? [Build a release](#build-a-release) to run on another
 machine, or [try a bucket in Wrangler](#move-the-same-worker-to-a-bucket).
 
@@ -18,7 +21,7 @@ From your project root install the supplied tarball. Keep it with your
 project if you need to reinstall from the lockfile.
 
 ```sh
-npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.5.tgz
+npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.6.tgz
 ```
 
 Keep your existing routes. Import `objects` and add a branch to your fetch

@@ -88,7 +88,13 @@ Worker with only `STORE`, pass an entry file instead, for example
 `npx ramdb-workerd dev src/index.ts`. You can also
 [wire the service into workerd yourself](docs/worker.md#keep-your-own-workerd-setup).
 
-To run on another machine, [build a release](npm/README.md#build-a-release)
+On a dedicated Ubuntu VM, [deploy over SSH](npm/VM.md) with
+`npx ramdb-workerd deploy blue --init` for a new bucket prefix.
+The command builds the app, installs Caddy for HTTPS and starts the
+Worker under systemd. To move it, stop the old host and give the new
+host the verified bucket position. See [what survived a VM failure](docs/vm-trial.md).
+
+To manage the host yourself, [build a release](npm/README.md#build-a-release)
 with `npx ramdb-workerd build --target linux-x64`. Copy the archive to
 a Linux VM near your bucket. The archive includes the Worker, stock
 workerd, the storage process and a native launcher. Run it behind
@@ -113,7 +119,7 @@ npm run test:deploy
 npm run test:build
 ```
 
-Copy `dist/ramdb-workerd-0.1.0-preview.5.tgz` into the app. Only the
+Copy `dist/ramdb-workerd-0.1.0-preview.6.tgz` into the app. Only the
 person building the package needs Rust. See the [package trial](npm/TRIAL.md)
 for local install and recovery checks, and the [Wrangler trial](npm/WRANGLER.md)
 for existing bindings.

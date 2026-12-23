@@ -38,6 +38,7 @@ export class Visits extends DurableObject {
   }
 }
 export default { async fetch(req, env, ctx) {
+  if (new URL(req.url).pathname === "/scheme") return new Response(new URL(req.url).protocol);
   if (new URL(req.url).pathname === "/visit")
     return Response.json([Buffer.from(env.LABEL).toString(), env.LIMIT, await ctx.exports.Visits.getByName("a").next(),
       "AWS_SECRET_ACCESS_KEY" in env, "SECRET" in env]);
@@ -160,7 +161,7 @@ try {
   mkdirSync(project);
   writeFileSync(join(project, "package.json"), '{"private":true}');
   copyFileSync(
-    resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.5.tgz"),
+    resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.6.tgz"),
     join(project, "preview.tgz"),
   );
   execFileSync(
@@ -189,6 +190,11 @@ try {
   assert.throws(() => build(), /Move the existing release first/);
   const archive = join(root, "app.tar.gz");
   renameSync(join(project, name + ".tar.gz"), archive);
+  const proxied = join(root, "proxy.tar.gz");
+  execFileSync(process.execPath, ["--input-type=module", "-e",
+    'import { build } from "./node_modules/ramdb-workerd/build.mjs"; build(undefined, undefined, { httpsProxy: true })'
+  ], { cwd: project });
+  renameSync(join(project, name + ".tar.gz"), proxied);
   const directArchive = join(root, "direct.tar.gz");
   writeFileSync(
     join(project, "direct.ts"),
@@ -216,6 +222,8 @@ try {
   const a = unpack("one"),
     b = unpack("two");
   console.log("PASS built, rejected unsupported settings and ran without a project or tools");
+  await command(a, ["check"], { RAMDB_BUCKET: "", RAMDB_PREFIX: "" });
+  assert(!existsSync(join(a, "state")));
   const status = () => command(a, ["status"]);
   assert.equal(await command(a, ["init", "empty"]), "0:0");
   await assert.rejects(command(a, ["start", "0"]), /EPOCH:LSN/);
@@ -236,6 +244,7 @@ try {
   const bin = join(b, "app.bin");
   const saved = readFileSync(bin);
   writeFileSync(bin, "corrupt");
+  await assert.rejects(command(b, ["check"]), /workerd exited/);
   await assert.rejects(
     command(b, ["start", "0:0"], { PORT: String(await available()) }),
     /workerd exited/,
@@ -256,6 +265,10 @@ try {
   hold = false;
   release.resolve();
   await first.ready;
+  const scheme = async host => (await fetch("http://127.0.0.1:" + host.port + "/scheme", {
+    headers: { "X-Forwarded-Proto": "https" },
+  })).text();
+  assert.equal(await scheme(first), "http:");
   assert.deepEqual(await pending, [cfg.vars.LABEL, 7, 1, false, false]);
   assert.equal(await (await first.fetch("/", "POST")).json(), 1);
   assert.equal(await status(), "1:1");
@@ -369,6 +382,11 @@ try {
     await restored.stop();
     console.log("PASS launcher SIGKILL, no surviving children, stale endpoint and recovery");
   }
+  const proxy = await start(unpack("proxy", proxied), process.platform === "linux" ? "9:5" : "5:2");
+  await proxy.ready;
+  assert.equal(await scheme(proxy), "https:");
+  await proxy.stop();
+  console.log("PASS forwarded HTTPS scheme only for VM builds");
   console.log("PASS takeover, stale read/write rejection, SQLite isolation and restart");
 } finally {
   clearTimeout(timer);

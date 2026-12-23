@@ -5,6 +5,9 @@ Use a trusted machine, a writable /tmp, a free loopback port (PORT defaults
 to 8787), and a private writable directory for this app's local state.
 On Linux use glibc 2.38+ and libgcc_s.so.1.
 
+To test module loading without a bucket, run `./run check`. It starts
+workerd on a private socket with empty scratch state and then exits.
+
 Set AWS_REGION, RAMDB_BUCKET and RAMDB_PREFIX in the shell and supply
 credentials or a host role. For another S3-compatible store set AWS_ENDPOINT.
 Use AWS_ALLOW_HTTP=true only on a private loopback test service.
