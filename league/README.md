@@ -86,6 +86,13 @@ This is a trusted loopback demo without authentication or replication.
 
 ## Measurements
 
+With [automatic snapshots](SOAK.md), Matchday restarted in 31 ms on
+average after 4.19 million matches, down from 823 ms. Sampled WAL
+peaked at 80 MiB. Write p99 stayed around 0.9 ms on hog1. The OS
+cache was warm and the live data fit in a 156 KiB snapshot.
+
+### Receipt retention before automatic snapshots
+
 On hog1, keeping 32 receipts per pitch reduced server memory at the
 end of the mixed run from **243.1 to 25.6 MiB**. Throughput changed by
 less than 1%. Each trial posted 1,048,576 matches. The large window
@@ -104,15 +111,17 @@ one. Read p99 stayed between 0.618 and 0.632 ms. The figures above
 are means of two runs in opposite order. RSS was sampled after the
 client exited. It isn't a peak or a long-run memory bound.
 
-The small window caps live receipts at 1,024. It **doesn't bound the
-WAL**. Each slot overwrite still goes through the log. A service that
-runs continuously needs a snapshot and WAL retention policy. RamDB
-already provides snapshots. This demo doesn't schedule them.
+The small window caps live receipts at 1,024. Each overwrite still
+goes through the WAL. In this earlier test the store kept all WAL
+files. The [current store](../ops/README.md#automatic-disk-snapshots)
+schedules snapshots so RamDB can remove covered files.
 
 ### Reproduce
 
-Run from this directory on Linux with Python 3.11+, Go, taskset and
-two disjoint CPU sets. Use normal Python assertions.
+Use [28e9895](https://github.com/vmunix/ramdb-workerd/tree/28e9895/league)
+to reproduce the receipt comparison. Run from its league directory on
+Linux with Python 3.11+, Go, taskset and two disjoint CPU sets. Use
+normal Python assertions.
 
 ```sh
 python3 -B verify.py

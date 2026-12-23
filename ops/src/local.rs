@@ -1,6 +1,7 @@
 use super::*;
-use ramdb::{Config, Database, Reader};
+use ramdb::{Config, Database, Reader, SnapshotHandle};
 use serde::de::DeserializeOwned;
+use std::io::Write;
 use std::path::Path;
 
 /// Latest committed point reads. An absent record has its default value.
@@ -67,7 +68,44 @@ fn decode<T: DeserializeOwned + Default>(bytes: Option<Vec<u8>>) -> T {
         .unwrap_or_default()
 }
 
-pub(super) struct Local(pub(super) Database);
+pub(super) struct Local {
+    pub(super) db: Database,
+    pending: Option<SnapshotHandle>,
+}
+
+impl Local {
+    pub(super) fn open(dir: impl AsRef<Path>) -> ramdb::Result<Self> {
+        // RamDB recommends a snapshot after four segments or the previous
+        // snapshot's size, whichever is larger. Keep small stores cheap to reopen.
+        let config = Config {
+            wal_file_threshold: 16 * 1024 * 1024,
+            ..Config::default()
+        };
+        Ok(Self::new(Database::open(dir, config)?))
+    }
+
+    pub(super) fn new(db: Database) -> Self {
+        Self { db, pending: None }
+    }
+
+    fn finish_snapshot(&mut self) {
+        if let Some(handle) = self.pending.take()
+            && let Err(error) = handle.wait()
+        {
+            // The group is already durable. RamDB backs off future attempts.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "ramdb-ops snapshot failed: {error}"
+            );
+        }
+    }
+}
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        self.finish_snapshot();
+    }
+}
 
 impl<T: Record + Default + Serialize + DeserializeOwned> Table<T>
 where
@@ -78,14 +116,14 @@ where
     /// and JSON schema stable. State, operations and replies must round-trip
     /// losslessly. Bound values before admission to fit RamDB items.
     pub fn open(dir: impl AsRef<Path>) -> ramdb::Result<(Self, View<T>)> {
-        let db = Database::open(dir, Config::default())?;
-        if db.get(feed::FORMAT).is_some() {
+        let store = Local::open(dir)?;
+        if store.db.get(feed::FORMAT).is_some() {
             return Err(ramdb::Error::InvalidArgument(
                 "use Feed::open for this directory".into(),
             ));
         }
-        let reader = db.reader();
-        let table = Self::start(Local(db));
+        let reader = store.db.reader();
+        let table = Self::start(store);
         let view = View {
             reader,
             owner: table.0.tx.downgrade(),
@@ -105,20 +143,20 @@ where
     T::Reply: Serialize + DeserializeOwned,
 {
     fn load(&self, key: u32) -> T {
-        decode(self.0.get(&key.to_be_bytes()))
+        decode(self.db.get(&key.to_be_bytes()))
     }
     fn save(&mut self, key: u32, state: &T) {
-        self.0
+        self.db
             .put(&key.to_be_bytes(), &serde_json::to_vec(state).unwrap())
             .unwrap()
     }
     fn receipt(&self, id: &str) -> Option<(Command<T::Op>, T::Reply)> {
-        self.0
+        self.db
             .get(receipt_key(id).as_bytes())
             .map(|b| serde_json::from_slice(&b).unwrap())
     }
     fn record(&mut self, cmd: &Command<T::Op>, reply: &T::Reply) {
-        self.0
+        self.db
             .put(
                 receipt_key(&cmd.id).as_bytes(),
                 &serde_json::to_vec(&(cmd, reply)).unwrap(),
@@ -126,8 +164,62 @@ where
             .unwrap()
     }
     fn commit(&mut self, changed: bool) {
-        if changed {
-            self.0.sync().unwrap();
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(SnapshotHandle::is_finished)
+        {
+            self.finish_snapshot();
         }
+        if !changed {
+            return;
+        }
+        if self.pending.is_none() && self.db.snapshot_recommended() {
+            let (_, handle) = self.db.sync_and_snapshot().unwrap();
+            self.pending = Some(handle);
+        } else {
+            self.db.sync().unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn snapshot_error_does_not_undo_the_commit_or_stop_the_writer() {
+        use crate::tests::Count;
+        let dir = std::env::temp_dir().join(format!("ops-snap-fail-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let config = Config {
+            wal_file_threshold: 512,
+            ..Default::default()
+        };
+        let mut store = Local::new(Database::open(&dir, config).unwrap());
+        store.db.put(b"seed", &[0; 4096]).unwrap();
+        store.db.sync().unwrap();
+        assert!(store.db.snapshot_recommended());
+        // Reject the snapshot file without breaking the commit's WAL writes.
+        let blocked = dir.join("__2.snap.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let (respond, mut rx) = oneshot::channel();
+        let call = Call {
+            commands: vec![Command::new("a", 1, 20)],
+            respond,
+        };
+        publish::<Count>(&mut store, vec![call], true);
+        assert_eq!(store.db.reader().snapshot().lsn(), 2);
+        store.finish_snapshot();
+        assert_eq!(store.db.stats().snapshot_failures, 1);
+        assert_eq!(rx.try_recv().unwrap(), [Receipt::Reply(Some(20))]);
+        std::fs::remove_dir(blocked).unwrap();
+        let table = Table::<Count>::start(store);
+        assert_eq!(table.submit("b", 2, 30).await, Ok(Receipt::Reply(Some(30))));
+        drop(table);
+        let (table, view) = Table::<Count>::open(&dir).unwrap();
+        assert_eq!((view.get(1), view.get(2)), (Ok(Count(20)), Ok(Count(30))));
+        drop((table, view));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

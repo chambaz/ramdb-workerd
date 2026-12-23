@@ -10,10 +10,10 @@ from pathlib import Path
 
 
 @contextlib.contextmanager
-def server(root, keep):
+def server(root, keep, binary="target/release/live-league"):
     start = time.monotonic()
     with subprocess.Popen(
-        ["target/release/live-league", root, "0", str(keep)], stdout=subprocess.PIPE, text=True
+        [binary, root, "0", str(keep)], stdout=subprocess.PIPE, text=True
     ) as child:
         try:
             url = child.stdout.readline().strip()
@@ -47,9 +47,9 @@ def trial(root, keep, reads, count):
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("VmRSS:"):
                 result["rss_kib"] = int(line.split()[1])
-        result["wal_bytes"] = sum(f.stat().st_size for f in Path(root).glob("*.log"))
-        if not result["wal_bytes"]:
-            raise ValueError("no WAL")
+    result["wal_bytes"] = sum(f.stat().st_size for f in Path(root).glob("*.log"))
+    if not result["wal_bytes"]:
+        raise ValueError("no WAL")
     # server() sends SIGKILL after the acknowledged results and final audit.
     with server(root, keep) as (url, _, ms):
         client(url, -1)

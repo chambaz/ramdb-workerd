@@ -1,0 +1,3 @@
+{"partial_bytes": 10354688, "cutoff": 18736, "observed_lsn": 18770, "recovered_lsn": 18772, "before": 259526, "recovered": 259557, "restart_ms": 49.27849886007607}
+{"partial_bytes": 9109504, "cutoff": 18460, "observed_lsn": 18484, "recovered_lsn": 18486, "before": 259948, "recovered": 259980, "restart_ms": 47.94986522756517}
+{"partial_bytes": 9696719, "cutoff": 18813, "observed_lsn": 18842, "recovered_lsn": 18844, "before": 260501, "recovered": 260533, "restart_ms": 50.572456093505025}

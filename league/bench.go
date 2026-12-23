@@ -193,7 +193,11 @@ func main() {
 		}
 		if n := len(times); n > 0 {
 			sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
-			result[kind] = map[string]any{"count": n, "p50_us": times[(n-1)/2], "p99_us": times[(99*n-1)/100]}
+			result[kind] = map[string]any{
+				"count": n, "p50_us": times[(n-1)/2], "p99_us": times[(99*n-1)/100],
+				"p999_us": times[(999*n-1)/1000], "p9999_us": times[(9999*n-1)/10000],
+				"max_us": times[n-1], "over_5ms": n - sort.Search(n, func(i int) bool { return times[i] > 5000 }),
+			}
 		}
 	}
 	check(json.NewEncoder(os.Stdout).Encode(result))

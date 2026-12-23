@@ -2,7 +2,7 @@
 //! with the data so a forgotten receipt can never admit an old report again.
 use super::*;
 use local::Local;
-use ramdb::{Config, Database, Reader};
+use ramdb::Reader;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 
@@ -80,7 +80,8 @@ where
         if producers == 0 || keep == 0 {
             return Err(invalid());
         }
-        let mut db = Database::open(dir, Config::default())?;
+        let mut store = Local::open(dir)?;
+        let db = &mut store.db;
         let config = serde_json::to_vec(&(producers, keep)).unwrap();
         match db.get(FORMAT) {
             None if db.stats().current_lsn == 0 => {
@@ -91,7 +92,6 @@ where
             _ => return Err(invalid()),
         }
         let reader = db.reader();
-        let mut store = Local(db);
         let owner = Owner::start(move |calls| publish_reports::<T>(&mut store, calls, keep));
         Ok(Self {
             owner,
@@ -152,13 +152,13 @@ fn publish_reports<T: Record + Default + Serialize + DeserializeOwned>(
     {
         let head = cursor(producer);
         // The owning Database sees preceding reports even within this commit.
-        let last = latest(store.0.get(&head));
+        let last = latest(store.db.get(&head));
         let key = slot(producer, (sequence % u64::from(keep)) as u32);
         let result = if sequence <= last {
             if last - sequence >= u64::from(keep) {
                 Report::Expired
             } else {
-                let bytes = store.0.get(&key).expect("retained receipt");
+                let bytes = store.db.get(&key).expect("retained receipt");
                 let (saved, original, replies): Saved<T::Op, T::Reply> =
                     serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(saved, sequence);
@@ -176,8 +176,8 @@ fn publish_reports<T: Record + Default + Serialize + DeserializeOwned>(
                 .map(|(k, op)| apply(store, &mut drafts, *k, op))
                 .collect();
             let bytes = serde_json::to_vec(&(sequence, edits, &replies)).unwrap();
-            store.0.put(&key, &bytes).unwrap();
-            store.0.put(&head, &sequence.to_le_bytes()).unwrap();
+            store.db.put(&key, &bytes).unwrap();
+            store.db.put(&head, &sequence.to_le_bytes()).unwrap();
             changed = true;
             Report::Reply(replies)
         };
@@ -208,7 +208,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("ops-feed-group-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let mut local = Local(Database::open(&dir, Config::default()).unwrap());
+        let mut local = Local::open(&dir).unwrap();
         let mut replies = vec![];
         let calls = [(1, 1), (1, 1), (1, 2), (3, 3), (2, 2), (1, 1)]
             .into_iter()
@@ -239,7 +239,7 @@ mod tests {
                 Expired
             ]
         );
-        assert_eq!(local.0.stats().current_lsn, 1);
+        assert_eq!(local.db.stats().current_lsn, 1);
         drop(local);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -268,7 +268,7 @@ mod tests {
             Ok(Report::Reply(vec![0, 1, 1]))
         );
         drop(feed);
-        let mut store = Local(ramdb::Database::open(&dir, ramdb::Config::default()).unwrap());
+        let mut store = Local::open(&dir).unwrap();
         let (first, mut rx) = oneshot::channel();
         let (second, _) = oneshot::channel();
         let calls = vec![

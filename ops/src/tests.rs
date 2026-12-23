@@ -3,7 +3,7 @@ use Change::{Keep, Set};
 use Receipt::{Conflict, Reply};
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
-struct Count(u32);
+pub(super) struct Count(pub(super) u32);
 impl Record for Count {
     type Op = i32;
     type Reply = Option<u32>;
@@ -394,8 +394,8 @@ async fn plain_snapshots_and_feed_mode_cannot_be_confused() {
 fn snapshot_hides_pending_puts_and_survives_publication() {
     let dir = std::env::temp_dir().join(format!("ops-publish-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let mut store = local::Local(ramdb::Database::open(&dir, ramdb::Config::default()).unwrap());
-    let reader = store.0.reader();
+    let mut store = local::Local::open(&dir).unwrap();
+    let reader = store.db.reader();
     store.save(1, &Count(20));
     store.save(2, &Count(30));
     assert_eq!(Store::<Count>::load(&store, 1), Count(20));
@@ -406,5 +406,41 @@ fn snapshot_hides_pending_puts_and_survives_publication() {
     assert_eq!((fresh.get(1), fresh.get(2)), (Count(20), Count(30)));
     assert_eq!((pinned.get(1), pinned.get(2)), (Count(0), Count(0)));
     drop((pinned, fresh, reader, store));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn automatic_snapshot_preserves_old_views_and_replays_the_tail() {
+    let dir = std::env::temp_dir().join(format!("ops-auto-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let config = ramdb::Config {
+        wal_file_threshold: 512,
+        ..Default::default()
+    };
+    let db = ramdb::Database::open(&dir, config).unwrap();
+    let reader = db.reader();
+    let old = reader.snapshot();
+    let table = Table::<Count>::start(local::Local::new(db));
+    let batch = (0..128)
+        .map(|i| Command::new(i.to_string(), 1, 1))
+        .collect();
+    assert_eq!(
+        table.batch(batch).await.unwrap().last(),
+        Some(&Reply(Some(128)))
+    );
+    assert_eq!(table.submit("checkpoint", 1, 1).await, Ok(Reply(Some(129))));
+    let at_commit = reader.snapshot();
+    assert_eq!(at_commit.lsn(), 2);
+    assert_eq!(table.submit("later", 1, 1).await, Ok(Reply(Some(130))));
+    drop(table);
+    assert!(dir.join("2.snap").is_file());
+    assert_eq!(old.get(&1u32.to_be_bytes()), None);
+    assert_eq!(at_commit.get(&1u32.to_be_bytes()).unwrap(), b"129");
+    let (table, view) = Table::<Count>::open(&dir).unwrap();
+    assert_eq!(view.get(1), Ok(Count(130)));
+    assert_eq!(table.submit("0", 1, 1).await, Ok(Reply(Some(1))));
+    assert_eq!(table.submit("later", 1, 1).await, Ok(Reply(Some(130))));
+    assert_eq!(view.snapshot().unwrap().lsn(), 3);
+    drop((old, at_commit, reader, table, view));
     std::fs::remove_dir_all(dir).unwrap();
 }

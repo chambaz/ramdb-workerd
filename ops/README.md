@@ -97,11 +97,35 @@ roll back another command. Intermediate states stay private.
   record itself. An oversized item stops the writer. Use bounded types
   for client-controlled fields and allow for JSON escaping.
 
-With string IDs, the local owner keeps every receipt. There is no snapshot
-schedule, replication or automatic failover. Receipts and WAL grow
-with use. Receipts stay in RAM. The queue bounds the call count, not
-the total bytes. Budget memory for up to 8,192 commands in one commit
-and up to 256 queued batches. There is no cross-record predicate or transaction rollback.
+With string IDs, the local owner keeps every receipt in RAM. Budget
+for up to 8,192 commands in one commit and up to 256 queued batches.
+The queue limits calls. You control their size. There is no cross-record
+predicate, transaction rollback, replication or automatic failover.
+
+## Automatic disk snapshots
+
+`Table::open` and `Feed::open` now schedule full snapshots. You don't
+need a timer or a second database handle. A disk snapshot lets RamDB
+retire old WAL files and replay less data on restart. It includes the
+receipts. Use [ordered producers](#bound-receipts-for-ordered-producers)
+if you need to limit how many of those stay live.
+
+The writer checks RamDB's recommendation before syncing a changed
+group. We use 16 MiB WAL segments. In RamDB 0.3.2 the trigger is 64 MiB
+of uncovered WAL or the size of the last snapshot, whichever is larger.
+The group commits before the background copy starts. Reads and replies
+keep the same durability boundary. A replay alone doesn't start a snapshot.
+
+Allow space for a partially covered segment, the previous snapshot and
+writes during the copy. Large groups and slow or failed maintenance can
+exceed the target. Monitor free space. If a snapshot fails, the writer
+reports it to stderr when it observes completion on a later group or
+shutdown. RamDB backs off further attempts. The commit still stands.
+Closing the last owner waits for any outstanding snapshot.
+
+RamDB can delete older history after publication. Keep the directory
+private to the store. A local snapshot doesn't protect against losing
+the disk. See the [Matchday soak](../league/SOAK.md) for measurements.
 
 For a custom layout, implement [Store](src/lib.rs) and use
 `Table::start`. [Live inventory](../inventory/README.md) does this
