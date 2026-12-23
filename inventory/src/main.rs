@@ -7,14 +7,12 @@ use axum::{
     response::Html,
     routing::{get, post},
 };
-use model::{Change, Offer, Outcome, Search};
-use tokio::sync::{mpsc, oneshot};
-
-type Call = (Vec<Change>, oneshot::Sender<Vec<Outcome>>);
+use model::{Offer, Outcome, Request, Search};
+use ramdb_ops::{Error, Receipt, Table};
 #[derive(Clone)]
 struct App {
     catalog: store::Catalog,
-    tx: mpsc::Sender<Call>,
+    table: Table<Offer>,
 }
 
 async fn quote(
@@ -31,28 +29,31 @@ async fn changes(
     State(app): State<App>,
     Json(body): Json<Vec<serde_json::Map<String, serde_json::Value>>>,
 ) -> Result<Json<Vec<Outcome>>, StatusCode> {
-    if !(1..=256).contains(&body.len()) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     let changes = body
         .into_iter()
         .map(|o| {
             if !o.get("op").is_some_and(|op| op.is_string()) {
                 return Err(StatusCode::BAD_REQUEST);
             }
-            serde_json::from_value(o.into()).map_err(|_| StatusCode::BAD_REQUEST)
+            serde_json::from_value::<Request>(o.into())
+                .ok()
+                .and_then(Request::command)
+                .ok_or(StatusCode::BAD_REQUEST)
         })
-        .collect::<Result<Vec<Change>, _>>()?;
-    if !changes.iter().all(Change::valid) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let (tx, rx) = oneshot::channel();
-    app.tx
-        .try_send((changes, tx))
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    rx.await
-        .map(Json)
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+        .collect::<Result<Vec<_>, _>>()?;
+    let replies = app.table.batch(changes).await.map_err(|e| match e {
+        Error::Invalid => StatusCode::BAD_REQUEST,
+        Error::Busy | Error::Closed => StatusCode::SERVICE_UNAVAILABLE,
+    })?;
+    Ok(Json(
+        replies
+            .into_iter()
+            .map(|reply| match reply {
+                Receipt::Reply(r) => r,
+                Receipt::Conflict => Outcome::Conflict,
+            })
+            .collect(),
+    ))
 }
 fn main() {
     // A failed writer must never leave the HTTP server answering from an old Reader.
@@ -71,27 +72,18 @@ fn main() {
         Some("direct") => false,
         _ => panic!("expected direct"),
     };
-    let (mut owner, catalog) = store::open(&args[1], args[2].as_ref());
-    let (tx, mut queue) = mpsc::channel::<Call>(256);
-    std::thread::spawn(move || {
-        while let Some(first) = queue.blocking_recv() {
-            let mut calls = vec![first];
-            while calls.len() < 32 {
-                let Ok(call) = queue.try_recv() else { break };
-                calls.push(call);
-            }
-            let results = owner.commit(&calls, fold);
-            for ((_, tx), result) in calls.into_iter().zip(results) {
-                let _ = tx.send(result);
-            }
-        }
-    });
+    let (owner, catalog) = store::open(&args[1], args[2].as_ref());
+    let table = if fold {
+        Table::start(owner)
+    } else {
+        Table::unmerged(owner)
+    };
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
         .route("/api/quote", post(quote))
         .route("/api/changes", post(changes))
         .layer(DefaultBodyLimit::max(65536))
-        .with_state(App { catalog, tx });
+        .with_state(App { catalog, table });
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
         .enable_all()

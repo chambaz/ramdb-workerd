@@ -1,0 +1,227 @@
+//! Ordered single-record operations with durable, replayable replies.
+//! See examples/seats.rs for a complete local application.
+
+mod local;
+pub use local::View;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::sync::{mpsc, oneshot};
+
+/// Implement one deterministic decision. Do no I/O or external work here.
+pub trait Record: Sized + Send + 'static {
+    type Op: Eq + Send + 'static;
+    type Reply: Send + 'static;
+    fn apply(&self, op: &Self::Op) -> Change<Self, Self::Reply>;
+}
+
+/// Both variants persist the decision. Only Set replaces the record.
+pub enum Change<S, R> {
+    Set(S, R),
+    Keep(R),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Command<O> {
+    pub id: String,
+    pub key: u32,
+    pub op: O,
+}
+
+impl<O> Command<O> {
+    pub fn new(id: impl Into<String>, key: u32, op: O) -> Self {
+        Self {
+            id: id.into(),
+            key,
+            op,
+        }
+    }
+}
+
+/// An ID belongs to one key and operation across the whole store.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Receipt<R> {
+    Reply(R),
+    Conflict,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Empty or oversized batch, or empty or oversized ID. Nothing was queued.
+    Invalid,
+    /// Nothing was queued.
+    Busy,
+    /// The owner stopped. Resolve the cause before reopening and replaying.
+    Closed,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Closed => "writer stopped, outcome unknown",
+            Self::Invalid => "invalid batch or id",
+            Self::Busy => "admission queue full",
+        })
+    }
+}
+impl std::error::Error for Error {}
+
+/// Single-owner storage adapter. Receipt lookups and loads see earlier
+/// writes in this transaction. Only commit publishes to external readers.
+/// Drop must discard uncommitted changes.
+/// On storage failure stop the writer (unwind), never return success.
+pub trait Store<T: Record>: Send + 'static {
+    fn begin(&mut self) {}
+    fn load(&self, key: u32) -> T;
+    fn save(&mut self, key: u32, state: &T);
+    fn receipt(&self, id: &str) -> Option<(Command<T::Op>, T::Reply)>;
+    fn record(&mut self, cmd: &Command<T::Op>, reply: &T::Reply);
+    fn commit(&mut self, changed: bool);
+}
+
+struct Call<T: Record> {
+    commands: Vec<Command<T::Op>>,
+    respond: oneshot::Sender<Vec<Receipt<T::Reply>>>,
+}
+
+/// Dropping the last handle closes admission and waits for the writer to drain.
+pub struct Table<T: Record>(Arc<Owner<T>>);
+struct Owner<T: Record> {
+    // Drop order matters. Disconnect the queue before joining the writer.
+    tx: mpsc::Sender<Call<T>>,
+    _writer: JoinOnDrop,
+}
+struct JoinOnDrop(Option<std::thread::JoinHandle<()>>);
+impl Drop for JoinOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.take().unwrap().join();
+    }
+}
+impl<T: Record> Clone for Table<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: Record> Table<T> {
+    pub fn start(store: impl Store<T>) -> Self {
+        Self::spawn(store, true)
+    }
+
+    /// Benchmark control. Still commits the group atomically.
+    pub fn unmerged(store: impl Store<T>) -> Self {
+        Self::spawn(store, false)
+    }
+
+    fn spawn(mut store: impl Store<T>, merge: bool) -> Self {
+        let (tx, mut queue) = mpsc::channel(256);
+        let writer = std::thread::spawn(move || {
+            while let Some(first) = queue.blocking_recv() {
+                let mut calls = vec![first];
+                while calls.len() < 32 {
+                    let Ok(next) = queue.try_recv() else { break };
+                    calls.push(next);
+                }
+                publish(&mut store, calls, merge);
+            }
+        });
+        Self(Arc::new(Owner {
+            tx,
+            _writer: JoinOnDrop(Some(writer)),
+        }))
+    }
+
+    pub async fn submit(
+        &self,
+        id: impl Into<String>,
+        key: u32,
+        op: T::Op,
+    ) -> Result<Receipt<T::Reply>, Error> {
+        let mut replies = self.batch(vec![Command::new(id, key, op)]).await?;
+        Ok(replies.pop().unwrap())
+    }
+
+    /// Decisions are independent. The whole batch becomes visible together.
+    /// Submit 1..=256 commands. IDs must be 1..=64 bytes. Dropping the
+    /// future after admission does not cancel any of the commands.
+    pub async fn batch(
+        &self,
+        commands: Vec<Command<T::Op>>,
+    ) -> Result<Vec<Receipt<T::Reply>>, Error> {
+        if !(1..=256).contains(&commands.len())
+            || commands.iter().any(|c| !(1..=64).contains(&c.id.len()))
+        {
+            return Err(Error::Invalid);
+        }
+        let (respond, rx) = oneshot::channel();
+        self.0
+            .tx
+            .try_send(Call { commands, respond })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => Error::Busy,
+                mpsc::error::TrySendError::Closed(_) => Error::Closed,
+            })?;
+        match rx.await {
+            Ok(replies) => Ok(replies),
+            Err(_) => {
+                // Unwinding drops the reply sender before the queue. Do not
+                // report Closed while another client could still use the view.
+                self.0.tx.closed().await;
+                Err(Error::Closed)
+            }
+        }
+    }
+}
+
+fn publish<T: Record>(store: &mut impl Store<T>, calls: Vec<Call<T>>, merge: bool) {
+    store.begin();
+    let mut drafts = BTreeMap::new();
+    let mut changed = false;
+    let mut responses = Vec::with_capacity(calls.len());
+    for Call { commands, respond } in calls {
+        let mut replies = Vec::with_capacity(commands.len());
+        for cmd in commands {
+            // An earlier call in this same group can own the ID, even on another key.
+            if let Some((original, reply)) = store.receipt(&cmd.id) {
+                replies.push(if original.key == cmd.key && original.op == cmd.op {
+                    Receipt::Reply(reply)
+                } else {
+                    Receipt::Conflict
+                });
+                continue;
+            }
+            let state = drafts
+                .entry(cmd.key)
+                .or_insert_with(|| (store.load(cmd.key), false));
+            let reply = match state.0.apply(&cmd.op) {
+                Change::Keep(reply) => reply,
+                Change::Set(next, reply) => {
+                    *state = (next, true);
+                    reply
+                }
+            };
+            store.record(&cmd, &reply);
+            changed = true;
+            replies.push(Receipt::Reply(reply));
+            if !merge {
+                let (value, dirty) = drafts.remove(&cmd.key).unwrap();
+                if dirty {
+                    store.save(cmd.key, &value);
+                }
+            }
+        }
+        responses.push((respond, replies));
+    }
+    for (key, (value, dirty)) in drafts {
+        if dirty {
+            store.save(key, &value);
+        }
+    }
+    store.commit(changed);
+    for (respond, replies) in responses {
+        let _ = respond.send(replies);
+    }
+}
+
+#[cfg(test)]
+mod tests;

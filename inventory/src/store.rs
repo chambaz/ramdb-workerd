@@ -1,9 +1,8 @@
-use crate::model::{Change, OFFERS, Offer, Outcome, Search};
+use crate::model::{Edit, OFFERS, Offer, Outcome, Request, Search};
 use ramdb::{Config, Database, Reader};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     cell::OnceCell,
-    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
@@ -124,8 +123,13 @@ impl Catalog {
     }
 }
 
-impl Store {
-    fn offer(&self, sku: u32) -> Offer {
+impl ramdb_ops::Store<Offer> for Store {
+    fn begin(&mut self) {
+        if let Self::Sql(c) = self {
+            c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        }
+    }
+    fn load(&self, sku: u32) -> Offer {
         match self {
             Self::Ram(d) => d.get_with(&sku.to_be_bytes(), |v| decode(sku, v)).unwrap(),
             Self::Sql(c) => c
@@ -135,9 +139,10 @@ impl Store {
                 .unwrap(),
         }
     }
-    fn save(&mut self, o: Offer) {
+    fn save(&mut self, key: u32, o: &Offer) {
+        assert_eq!(key, o.sku);
         match self {
-            Self::Ram(d) => d.put(&o.sku.to_be_bytes(), &encode(o)).unwrap(),
+            Self::Ram(d) => d.put(&o.sku.to_be_bytes(), &encode(*o)).unwrap(),
             Self::Sql(c) => {
                 assert_eq!(
                     1,
@@ -150,7 +155,7 @@ impl Store {
         }
     }
     // Fixed-width big-endian SKU keys always start with zero. Receipt keys start with '@'.
-    fn receipt(&self, id: &str) -> Option<(Change, Outcome)> {
+    fn receipt(&self, id: &str) -> Option<(ramdb_ops::Command<Edit>, Outcome)> {
         let bytes: Option<Vec<u8>> = match self {
             Self::Ram(d) => d.get(format!("@{id}").as_bytes()),
             Self::Sql(c) => c
@@ -160,10 +165,14 @@ impl Store {
                 .optional()
                 .unwrap(),
         };
-        bytes.map(|b| serde_json::from_slice(&b).unwrap())
+        bytes.map(|b| {
+            let (request, reply): (Request, Outcome) = serde_json::from_slice(&b).unwrap();
+            (request.command().unwrap(), reply)
+        })
     }
-    fn record(&mut self, change: &Change, result: Outcome) {
-        let b = serde_json::to_vec(&(change, result)).unwrap();
+    fn record(&mut self, command: &ramdb_ops::Command<Edit>, result: &Outcome) {
+        let change = Request::stored(command);
+        let b = serde_json::to_vec(&(&change, result)).unwrap();
         match self {
             Self::Ram(d) => d.put(format!("@{}", change.id).as_bytes(), &b).unwrap(),
             Self::Sql(c) => {
@@ -175,40 +184,7 @@ impl Store {
         }
     }
 
-    pub fn commit(&mut self, calls: &[crate::Call], fold: bool) -> Vec<Vec<Outcome>> {
-        if let Self::Sql(c) = self {
-            c.execute_batch("BEGIN IMMEDIATE").unwrap();
-        }
-        // RamDB puts join the current epoch. Only sync publishes it to Reader.
-        let mut drafts = BTreeMap::new();
-        let mut changed = false;
-        let mut replies = Vec::new();
-        for (commands, _) in calls {
-            let mut reply = Vec::with_capacity(commands.len());
-            for cmd in commands {
-                // The writer sees its pending receipts, even across different SKUs.
-                if let Some((original, result)) = self.receipt(&cmd.id) {
-                    reply.push(if original == *cmd {
-                        result
-                    } else {
-                        Outcome::Conflict
-                    });
-                    continue;
-                }
-                let offer = drafts.entry(cmd.sku).or_insert_with(|| self.offer(cmd.sku));
-                let result = offer.apply(cmd);
-                self.record(cmd, result);
-                changed = true;
-                reply.push(result);
-                if !fold {
-                    self.save(drafts.remove(&cmd.sku).unwrap());
-                }
-            }
-            replies.push(reply);
-        }
-        for o in drafts.into_values() {
-            self.save(o);
-        }
+    fn commit(&mut self, changed: bool) {
         match self {
             Self::Ram(d) if changed => {
                 d.sync().unwrap();
@@ -216,6 +192,5 @@ impl Store {
             Self::Ram(_) => {}
             Self::Sql(c) => c.execute_batch("COMMIT").unwrap(),
         }
-        replies
     }
 }

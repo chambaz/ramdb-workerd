@@ -1,4 +1,9 @@
+use ramdb_ops::{
+    Change::{self, Keep, Set},
+    Command, Record,
+};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU32;
 
 pub const OFFERS: u32 = 1 << 21;
 pub const MAX_STOCK: u32 = 1_000_000_000;
@@ -17,23 +22,40 @@ impl Offer {
             stock: 16,
         }
     }
+}
 
-    // Decide in admission order. Only the final stock needs to be stored,
-    // but each caller gets the value at its own position in that order.
-    pub fn apply(&mut self, change: &Change) -> Outcome {
-        match change.op {
-            Op::Reserve if self.cents != change.cents => Outcome::Requote,
-            Op::Reserve if self.stock < change.units => Outcome::Unavailable,
-            Op::Reserve => {
-                self.stock -= change.units;
-                Outcome::Applied(self.stock)
+#[derive(Debug, PartialEq, Eq)]
+pub enum Edit {
+    Reserve {
+        units: NonZeroU32,
+        cents: NonZeroU32,
+    },
+    Restock {
+        units: NonZeroU32,
+    },
+}
+
+impl Record for Offer {
+    type Op = Edit;
+    type Reply = Outcome;
+
+    fn apply(&self, op: &Edit) -> Change<Self, Outcome> {
+        let stock = match *op {
+            Edit::Reserve { cents, .. } if self.cents != cents.get() => {
+                return Keep(Outcome::Requote);
             }
-            Op::Restock if change.units > MAX_STOCK - self.stock => Outcome::Overflow,
-            Op::Restock => {
-                self.stock += change.units;
-                Outcome::Applied(self.stock)
+            Edit::Reserve { units, .. } => {
+                let Some(left) = self.stock.checked_sub(units.get()) else {
+                    return Keep(Outcome::Unavailable);
+                };
+                left
             }
-        }
+            Edit::Restock { units } if units.get() > MAX_STOCK - self.stock => {
+                return Keep(Outcome::Overflow);
+            }
+            Edit::Restock { units } => self.stock + units.get(),
+        };
+        Set(Self { stock, ..*self }, Outcome::Applied(stock))
     }
 }
 
@@ -60,7 +82,7 @@ pub enum Op {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Change {
+pub struct Request {
     pub id: String,
     pub op: Op,
     pub sku: u32,
@@ -68,16 +90,42 @@ pub struct Change {
     #[serde(default)]
     pub cents: u32,
 }
-impl Change {
-    pub fn valid(&self) -> bool {
-        (1..=64).contains(&self.id.len())
-            && self
-                .id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            && self.sku < OFFERS
-            && (1..=MAX_STOCK).contains(&self.units)
-            && (self.op == Op::Reserve) == (self.cents > 0)
+impl Request {
+    pub fn command(self) -> Option<Command<Edit>> {
+        if !self
+            .id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || self.sku >= OFFERS
+            || self.units > MAX_STOCK
+        {
+            return None;
+        }
+        let units = NonZeroU32::new(self.units)?;
+        let edit = match self.op {
+            Op::Reserve => Edit::Reserve {
+                units,
+                cents: NonZeroU32::new(self.cents)?,
+            },
+            Op::Restock if self.cents == 0 => Edit::Restock { units },
+            Op::Restock => return None,
+        };
+        Some(Command::new(self.id, self.sku, edit))
+    }
+
+    // Keep the existing JSON receipts readable by both versions.
+    pub fn stored(cmd: &Command<Edit>) -> Self {
+        let (op, units, cents) = match cmd.op {
+            Edit::Reserve { units, cents } => (Op::Reserve, units, cents.get()),
+            Edit::Restock { units } => (Op::Restock, units, 0),
+        };
+        Self {
+            id: cmd.id.clone(),
+            sku: cmd.key,
+            op,
+            units: units.get(),
+            cents,
+        }
     }
 }
 

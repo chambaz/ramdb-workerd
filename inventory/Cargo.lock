@@ -252,6 +252,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "ramdb",
+ "ramdb-ops",
  "rusqlite",
  "serde",
  "serde_json",
@@ -330,6 +331,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96334f55926b11d3390e8cc29c0a04e1416e3979662a2f057b9325fe53c9899d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "ramdb-ops"
+version = "0.1.0"
+dependencies = [
+ "ramdb",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,48 @@
+{"phase": "128", "read": {"count": 639530, "p50_us": 194, "p99_us": 466}, "rps": 159866.81526692063, "seconds": 4.000392445, "trial": 1, "mode": "native", "variant": "original"}
+{"phase": "1024", "read": {"count": 112777, "p50_us": 1110, "p99_us": 2017}, "rps": 28185.21681416866, "seconds": 4.001281975, "trial": 1, "mode": "native", "variant": "original"}
+{"phase": "mixed", "read": {"count": 802820, "p50_us": 159, "p99_us": 828}, "rps": 125434.84539504684, "seconds": 8.000416446, "write": {"count": 200711, "p50_us": 396, "p99_us": 1120}, "trial": 1, "mode": "native", "variant": "original"}
+{"phase": "128", "read": {"count": 622235, "p50_us": 200, "p99_us": 430}, "rps": 155548.7209184444, "seconds": 4.000257902, "trial": 1, "mode": "native", "variant": "typed"}
+{"phase": "1024", "read": {"count": 108463, "p50_us": 1152, "p99_us": 2147}, "rps": 27108.15961365258, "seconds": 4.001120015, "trial": 1, "mode": "native", "variant": "typed"}
+{"phase": "mixed", "read": {"count": 809549, "p50_us": 163, "p99_us": 842}, "rps": 126486.25257555398, "seconds": 8.000323983, "write": {"count": 202382, "p50_us": 380, "p99_us": 1087}, "trial": 1, "mode": "native", "variant": "typed"}
+{"phase": "batch", "rps": 8193.730096277353, "seconds": 1.249736064, "write": {"count": 10240, "p50_us": 3047, "p99_us": 5383}, "trial": 1, "mode": "native", "variant": "original"}
+{"phase": "batch", "rps": 7778.760611013807, "seconds": 1.316405082, "write": {"count": 10240, "p50_us": 3201, "p99_us": 6199}, "trial": 1, "mode": "native", "variant": "typed"}
+{"phase": "128", "read": {"count": 200941, "p50_us": 629, "p99_us": 1252}, "rps": 50225.59417974454, "seconds": 4.000768996, "trial": 1, "mode": "sqlite", "variant": "original"}
+{"phase": "1024", "read": {"count": 51999, "p50_us": 2449, "p99_us": 4532}, "rps": 12991.177083269218, "seconds": 4.002639612, "trial": 1, "mode": "sqlite", "variant": "original"}
+{"phase": "mixed", "read": {"count": 54646, "p50_us": 3793, "p99_us": 8054}, "rps": 8533.952055331083, "seconds": 8.00414621, "write": {"count": 13661, "p50_us": 4002, "p99_us": 8203}, "trial": 1, "mode": "sqlite", "variant": "original"}
+{"phase": "128", "read": {"count": 199945, "p50_us": 632, "p99_us": 1268}, "rps": 49977.71581774139, "seconds": 4.000683039, "trial": 1, "mode": "sqlite", "variant": "typed"}
+{"phase": "1024", "read": {"count": 51101, "p50_us": 2502, "p99_us": 4558}, "rps": 12766.813574688524, "seconds": 4.002643236, "trial": 1, "mode": "sqlite", "variant": "typed"}
+{"phase": "mixed", "read": {"count": 54893, "p50_us": 3796, "p99_us": 8279}, "rps": 8573.586217250833, "seconds": 8.00341867, "write": {"count": 13725, "p50_us": 3989, "p99_us": 8533}, "trial": 1, "mode": "sqlite", "variant": "typed"}
+{"phase": "batch", "rps": 3189.6228699904445, "seconds": 3.210410891, "write": {"count": 10240, "p50_us": 7863, "p99_us": 14811}, "trial": 1, "mode": "sqlite", "variant": "original"}
+{"phase": "batch", "rps": 2852.270176134951, "seconds": 3.590122733, "write": {"count": 10240, "p50_us": 8246, "p99_us": 17311}, "trial": 1, "mode": "sqlite", "variant": "typed"}
+{"phase": "128", "read": {"count": 41516, "p50_us": 2908, "p99_us": 11513}, "rps": 10361.552446055673, "seconds": 4.006735498, "trial": 1, "mode": "worker", "variant": "original"}
+{"phase": "1024", "read": {"count": 37069, "p50_us": 3299, "p99_us": 5296}, "rps": 9261.417957767497, "seconds": 4.002518855, "trial": 1, "mode": "worker", "variant": "original"}
+{"phase": "mixed", "read": {"count": 65405, "p50_us": 2893, "p99_us": 5102}, "rps": 10216.797580342409, "seconds": 8.001920304, "write": {"count": 16349, "p50_us": 2904, "p99_us": 5296}, "trial": 1, "mode": "worker", "variant": "original"}
+{"phase": "128", "read": {"count": 40336, "p50_us": 2974, "p99_us": 11709}, "rps": 10073.100414288094, "seconds": 4.004328195, "trial": 1, "mode": "worker", "variant": "typed"}
+{"phase": "1024", "read": {"count": 36623, "p50_us": 3325, "p99_us": 6343}, "rps": 9150.515008664574, "seconds": 4.002288392, "trial": 1, "mode": "worker", "variant": "typed"}
+{"phase": "mixed", "read": {"count": 64036, "p50_us": 2969, "p99_us": 4971}, "rps": 10003.585209557303, "seconds": 8.00193114, "write": {"count": 16012, "p50_us": 2983, "p99_us": 5044}, "trial": 1, "mode": "worker", "variant": "typed"}
+{"phase": "batch", "rps": 6544.005549715482, "seconds": 1.564790849, "write": {"count": 10240, "p50_us": 3930, "p99_us": 8340}, "trial": 1, "mode": "worker", "variant": "original"}
+{"phase": "batch", "rps": 6441.493006028191, "seconds": 1.589693568, "write": {"count": 10240, "p50_us": 4030, "p99_us": 8653}, "trial": 1, "mode": "worker", "variant": "typed"}
+{"phase": "128", "read": {"count": 637885, "p50_us": 195, "p99_us": 415}, "rps": 159460.31150101195, "seconds": 4.000274388, "trial": 2, "mode": "native", "variant": "typed"}
+{"phase": "1024", "read": {"count": 114048, "p50_us": 1095, "p99_us": 2023}, "rps": 28503.13679997058, "seconds": 4.001243821, "trial": 2, "mode": "native", "variant": "typed"}
+{"phase": "mixed", "read": {"count": 828821, "p50_us": 156, "p99_us": 819}, "rps": 129496.70374042094, "seconds": 8.000350357, "write": {"count": 207198, "p50_us": 379, "p99_us": 1080}, "trial": 2, "mode": "native", "variant": "typed"}
+{"phase": "128", "read": {"count": 610288, "p50_us": 205, "p99_us": 418}, "rps": 152564.01560038453, "seconds": 4.000209339, "trial": 2, "mode": "native", "variant": "original"}
+{"phase": "1024", "read": {"count": 113287, "p50_us": 1097, "p99_us": 2034}, "rps": 28313.276876743716, "seconds": 4.001197053, "trial": 2, "mode": "native", "variant": "original"}
+{"phase": "mixed", "read": {"count": 801553, "p50_us": 162, "p99_us": 850}, "rps": 125231.37852314509, "seconds": 8.000694489, "write": {"count": 200385, "p50_us": 388, "p99_us": 1117}, "trial": 2, "mode": "native", "variant": "original"}
+{"phase": "batch", "rps": 7894.992260687118, "seconds": 1.297024704, "write": {"count": 10240, "p50_us": 3152, "p99_us": 5749}, "trial": 2, "mode": "native", "variant": "typed"}
+{"phase": "batch", "rps": 8178.5226713752045, "seconds": 1.252059866, "write": {"count": 10240, "p50_us": 3030, "p99_us": 5446}, "trial": 2, "mode": "native", "variant": "original"}
+{"phase": "128", "read": {"count": 199682, "p50_us": 630, "p99_us": 1320}, "rps": 49912.08720539934, "seconds": 4.000674209, "trial": 2, "mode": "sqlite", "variant": "typed"}
+{"phase": "1024", "read": {"count": 52207, "p50_us": 2442, "p99_us": 4509}, "rps": 13043.923228657264, "seconds": 4.002400128, "trial": 2, "mode": "sqlite", "variant": "typed"}
+{"phase": "mixed", "read": {"count": 52903, "p50_us": 3884, "p99_us": 8178}, "rps": 8261.940467667164, "seconds": 8.003930827, "write": {"count": 13225, "p50_us": 4097, "p99_us": 8605}, "trial": 2, "mode": "sqlite", "variant": "typed"}
+{"phase": "128", "read": {"count": 199387, "p50_us": 634, "p99_us": 1251}, "rps": 49838.188160600876, "seconds": 4.000687171, "trial": 2, "mode": "sqlite", "variant": "original"}
+{"phase": "1024", "read": {"count": 51616, "p50_us": 2477, "p99_us": 4577}, "rps": 12895.739724189847, "seconds": 4.002562172, "trial": 2, "mode": "sqlite", "variant": "original"}
+{"phase": "mixed", "read": {"count": 51042, "p50_us": 4014, "p99_us": 8279}, "rps": 7971.744366623164, "seconds": 8.003518059, "write": {"count": 12760, "p50_us": 4122, "p99_us": 8417}, "trial": 2, "mode": "sqlite", "variant": "original"}
+{"phase": "batch", "rps": 2963.138320562793, "seconds": 3.455795475, "write": {"count": 10240, "p50_us": 8297, "p99_us": 16274}, "trial": 2, "mode": "sqlite", "variant": "typed"}
+{"phase": "batch", "rps": 2883.7551197587145, "seconds": 3.550925642, "write": {"count": 10240, "p50_us": 7986, "p99_us": 17230}, "trial": 2, "mode": "sqlite", "variant": "original"}
+{"phase": "128", "read": {"count": 39783, "p50_us": 3012, "p99_us": 11668}, "rps": 9940.032225083263, "seconds": 4.002300908, "trial": 2, "mode": "worker", "variant": "typed"}
+{"phase": "1024", "read": {"count": 36599, "p50_us": 3324, "p99_us": 11818}, "rps": 9145.465897954762, "seconds": 4.00187376, "trial": 2, "mode": "worker", "variant": "typed"}
+{"phase": "mixed", "read": {"count": 63318, "p50_us": 3000, "p99_us": 5152}, "rps": 9889.90743538749, "seconds": 8.002299366, "write": {"count": 15824, "p50_us": 3014, "p99_us": 5297}, "trial": 2, "mode": "worker", "variant": "typed"}
+{"phase": "128", "read": {"count": 40267, "p50_us": 2996, "p99_us": 12049}, "rps": 10060.414692782071, "seconds": 4.002518905, "trial": 2, "mode": "worker", "variant": "original"}
+{"phase": "1024", "read": {"count": 36313, "p50_us": 3364, "p99_us": 12609}, "rps": 9037.357403725327, "seconds": 4.01809936, "trial": 2, "mode": "worker", "variant": "original"}
+{"phase": "mixed", "read": {"count": 64244, "p50_us": 2966, "p99_us": 4932}, "rps": 10035.13035045424, "seconds": 8.002188033, "write": {"count": 16059, "p50_us": 2979, "p99_us": 5008}, "trial": 2, "mode": "worker", "variant": "original"}
+{"phase": "batch", "rps": 6323.3770984904195, "seconds": 1.6193878430000002, "write": {"count": 10240, "p50_us": 4051, "p99_us": 9208}, "trial": 2, "mode": "worker", "variant": "typed"}
+{"phase": "batch", "rps": 6674.99520941982, "seconds": 1.534083498, "write": {"count": 10240, "p50_us": 3854, "p99_us": 8840}, "trial": 2, "mode": "worker", "variant": "original"}

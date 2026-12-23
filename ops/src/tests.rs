@@ -1,0 +1,307 @@
+use super::*;
+use Change::{Keep, Set};
+use Receipt::{Conflict, Reply};
+
+#[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
+struct Count(u32);
+impl Record for Count {
+    type Op = i32;
+    type Reply = Option<u32>;
+    fn apply(&self, delta: &i32) -> Change<Self, Self::Reply> {
+        match self.0.checked_add_signed(*delta) {
+            Some(v) => Set(Count(v), Some(v)),
+            None => Keep(None),
+        }
+    }
+}
+
+#[tokio::test]
+async fn restart_with_rejections_and_conflicts() {
+    let dir = std::env::temp_dir().join(format!("ops-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (table, view) = Table::<Count>::open(&dir).unwrap();
+    assert_eq!(table.submit("abc", u32::MAX, -1).await, Ok(Reply(None)));
+    let invalid = vec![Command::new("first", 1, 5), Command::new("", 1, 3)];
+    assert_eq!(table.batch(invalid).await, Err(Error::Invalid));
+    assert_eq!(view.get(1), Ok(Count(0)));
+    let mut jobs = vec![];
+    for i in 0..32 {
+        let t = table.clone();
+        jobs.push(tokio::spawn(async move {
+            t.submit(format!("plus-{i}"), u32::MAX, 1).await.unwrap()
+        }));
+    }
+    let mut seen = vec![];
+    for job in jobs {
+        let Reply(Some(count)) = job.await.unwrap() else {
+            panic!()
+        };
+        seen.push(count);
+    }
+    seen.sort();
+    assert_eq!(seen, (1..=32).collect::<Vec<_>>());
+    drop(table);
+    assert_eq!(view.get(1), Err(Error::Closed));
+    let (table, view) = Table::<Count>::open(&dir).unwrap();
+    assert_eq!(table.submit("abc", u32::MAX, -1).await, Ok(Reply(None)));
+    assert_eq!(table.submit("abc", u32::MAX, 1).await, Ok(Conflict));
+    assert_eq!(table.submit("abc", 0, -1).await, Ok(Conflict));
+    assert_eq!(view.get(u32::MAX), Ok(Count(32)));
+    drop(table);
+    drop(view);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// The adapter observes the actual write count and the reply barrier.
+#[derive(Default)]
+struct Probe {
+    stock: u32,
+    saves: u32,
+    ids: BTreeMap<String, (u32, i32, Option<u32>)>,
+    fail: bool,
+}
+impl Store<Count> for Probe {
+    fn load(&self, _: u32) -> Count {
+        Count(self.stock)
+    }
+    fn save(&mut self, _: u32, state: &Count) {
+        self.stock = state.0;
+        self.saves += 1;
+    }
+    fn receipt(&self, id: &str) -> Option<(Command<i32>, Option<u32>)> {
+        self.ids
+            .get(id)
+            .map(|&(k, d, r)| (Command::new(id, k, d), r))
+    }
+    fn record(&mut self, c: &Command<i32>, r: &Option<u32>) {
+        assert!(self.ids.insert(c.id.clone(), (c.key, c.op, *r)).is_none());
+    }
+    fn commit(&mut self, changed: bool) {
+        assert!(changed);
+        assert!(!self.fail, "injected commit failure");
+    }
+}
+
+#[test]
+fn pending_declines_and_conflicts_span_calls() {
+    for merge in [true, false] {
+        let mut store = Probe::default();
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        let (respond, mut rx) = oneshot::channel();
+        let calls = vec![
+            Call {
+                commands: vec![Command::new("a", 0, -1), Command::new("b", 0, 3)],
+                respond: tx,
+            },
+            Call {
+                commands: vec![
+                    Command::new("a", 0, -1),
+                    Command::new("b", 1, 3),
+                    Command::new("c", 0, -2),
+                    Command::new("d", 0, -2),
+                    Command::new("e", 0, -1),
+                ],
+                respond,
+            },
+        ];
+        publish(&mut store, calls, merge);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            [
+                Reply(None),
+                Conflict,
+                Reply(Some(1)),
+                Reply(None),
+                Reply(Some(0))
+            ]
+        );
+        assert_eq!(store.saves, if merge { 1 } else { 3 });
+        assert_eq!(store.ids.len(), 5);
+        assert_eq!(store.stock, 0);
+    }
+}
+
+#[test]
+fn failed_commit_cannot_release_a_reply() {
+    let (respond, mut rx) = oneshot::channel();
+    let calls = vec![Call {
+        commands: vec![Command::new("a", 1, 3)],
+        respond,
+    }];
+    let mut store = Probe {
+        fail: true,
+        ..Probe::default()
+    };
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(
+            &mut store, calls, true
+        )))
+        .is_err()
+    );
+    assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+}
+
+#[tokio::test]
+async fn writer_failure_closes_admission_before_returning() {
+    let table = Table::<Count>::start(Probe {
+        fail: true,
+        ..Probe::default()
+    });
+    assert_eq!(table.submit("a", 0, 1).await, Err(Error::Closed));
+    assert!(table.0.tx.is_closed());
+    assert_eq!(table.submit("b", 0, 1).await, Err(Error::Closed));
+}
+
+#[test]
+fn view_decode_does_not_keep_the_writer_alive() {
+    use std::sync::Barrier;
+    static PAUSE: Barrier = Barrier::new(2);
+    #[derive(Serialize, Deserialize)]
+    struct Slow;
+    impl Default for Slow {
+        fn default() -> Self {
+            PAUSE.wait();
+            PAUSE.wait();
+            Slow
+        }
+    }
+    impl Record for Slow {
+        type Op = ();
+        type Reply = ();
+        fn apply(&self, _: &()) -> Change<Self, ()> {
+            Keep(())
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("ops-view-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (table, view) = Table::<Slow>::open(&dir).unwrap();
+    let reading = std::thread::spawn(move || view.get(0));
+    PAUSE.wait();
+    drop(table);
+    let reopened = Table::<Slow>::open(&dir);
+    PAUSE.wait();
+    reading.join().unwrap().unwrap();
+    drop(reopened.unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn json_preserves_finite_values_on_replay() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Total(f64);
+    impl Record for Total {
+        type Op = ();
+        type Reply = f64;
+        fn apply(&self, _: &()) -> Change<Self, f64> {
+            let next = self.0 + 0.01;
+            Set(Self(next), next)
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("ops-json-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (t, view) = Table::<Total>::open(&dir).unwrap();
+    let mut sum = 0.0;
+    for n in 1..=10 {
+        sum += 0.01;
+        assert_eq!(t.submit(n.to_string(), 0, ()).await, Ok(Reply(sum)));
+    }
+    assert_eq!(view.get(0).unwrap().0, sum);
+    assert_eq!(t.submit("10", 0, ()).await, Ok(Reply(sum)));
+    drop((t, view));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn unwind_discards_pending_receipts_and_stock() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Flag(bool);
+    impl Record for Flag {
+        type Op = bool;
+        type Reply = bool;
+        fn apply(&self, op: &bool) -> Change<Self, bool> {
+            assert!(op, "injected handler panic");
+            Set(Flag(true), true)
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("ops-unwind-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (table, view) = Table::<Flag>::open(&dir).unwrap();
+    let batch = vec![
+        Command::new("first", 1, true),
+        Command::new("second", 2, false),
+    ];
+    assert_eq!(table.batch(batch).await, Err(Error::Closed));
+    assert!(matches!(view.get(1), Err(Error::Closed)));
+    drop((view, table));
+    let (table, view) = Table::<Flag>::open(&dir).unwrap();
+    assert!(!view.get(1).unwrap().0);
+    assert_eq!(table.submit("first", 1, true).await, Ok(Reply(true)));
+    assert!(view.get(1).unwrap().0);
+    drop((view, table));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn full_queue_rejects_work_without_exposing_or_cancelling_pending_calls() {
+    use std::sync::Barrier;
+    static PAUSE: Barrier = Barrier::new(2);
+    #[derive(Default, Serialize, Deserialize)]
+    struct Gate(u32);
+    impl Record for Gate {
+        type Op = bool;
+        type Reply = u32;
+        fn apply(&self, pause: &bool) -> Change<Self, u32> {
+            if *pause {
+                PAUSE.wait();
+                PAUSE.wait();
+            }
+            Set(Self(self.0 + 1), self.0 + 1)
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("ops-queue-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let (table, view) = Table::<Gate>::open(&dir).unwrap();
+    let enqueue = |commands| {
+        let (respond, rx) = oneshot::channel();
+        table.0.tx.try_send(Call { commands, respond }).unwrap();
+        rx
+    };
+    let mut pending = enqueue(vec![
+        Command::new("initial", 0, false),
+        Command::new("wait", 0, true),
+    ]);
+    PAUSE.wait();
+    // Fill the queue. The next group spans 32 full batches on distinct keys.
+    for i in 0..table.0.tx.max_capacity() as u32 {
+        let width = if i < 32 { 256 } else { 1 };
+        drop(enqueue(
+            (0..width)
+                .map(|j| {
+                    let key = 1 + i * 256 + j;
+                    Command::new(key.to_string(), key, false)
+                })
+                .collect(),
+        ));
+    }
+    // A full queue must return immediately, even while the writer is blocked.
+    let busy = {
+        let mut attempt = std::pin::pin!(table.submit("another", 0, false));
+        std::future::poll_fn(|cx| std::task::Poll::Ready(attempt.as_mut().poll(cx))).await
+    };
+    let count = view.get(0).unwrap().0;
+    let early = pending.try_recv();
+    PAUSE.wait();
+    assert_eq!(busy, std::task::Poll::Ready(Err(Error::Busy)));
+    assert_eq!(count, 0);
+    assert_eq!(early, Err(oneshot::error::TryRecvError::Empty));
+    assert_eq!(pending.await.unwrap(), [Reply(1), Reply(2)]);
+    drop((table, view));
+    let (table, view) = Table::<Gate>::open(&dir).unwrap();
+    assert_eq!(view.get(8192).unwrap().0, 1);
+    assert_eq!(view.get(1 + 255 * 256).unwrap().0, 1);
+    assert_eq!(table.submit("another", 0, false).await, Ok(Reply(3)));
+    drop((table, view));
+    std::fs::remove_dir_all(dir).unwrap();
+}

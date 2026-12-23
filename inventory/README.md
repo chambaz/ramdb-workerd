@@ -14,15 +14,17 @@ single-record callback SDK.
 
 ## Try it
 
-From the repository root, use Python 3.11+, Node 22+, Rust 1.96+,
+From the repository root, use Python 3.11+, Rust 1.96+,
 pkg-config and SQLite development headers on macOS or Linux. Use a
 recent SQLite with room for at least 1,025 SQL parameters.
 
 ```sh
-npm ci --ignore-scripts
 cd inventory
-python3 run.py
+python3 run.py native
 ```
+
+For the Worker paths, also run `npm ci --ignore-scripts` in the repository
+root with Node 22+. Omit `native` for the Worker with RamDB.
 
 Open [localhost](http://127.0.0.1:8787). Each new store starts with
 2,097,152 fixed-price offers and 16 units per offer.
@@ -48,6 +50,27 @@ its order ID across reloads.
 | `sqlite` | Same Rust server and SQLite store, direct HTTP |
 | `stock` | Stock workerd → one SQLite Durable Object for the catalog |
 
+## The Rust API
+
+[Offer](src/model.rs) implements [Record](../ops/README.md). A reserve
+requires a price and quantity. A restock takes just a quantity. The
+HTTP adapter turns the original request into a typed operation before
+it enters the queue.
+
+```rust
+let op = Edit::Reserve { units: NonZeroU32::MIN, cents };
+let receipt = table.submit("order-1", sku, op).await?;
+```
+
+The rule returns `Keep(Outcome::Unavailable)` when there isn't enough
+stock. That saves the rejection without changing the offer. A successful
+reservation returns `Set(updated, Outcome::Applied(left))`.
+
+The [local seats example](../ops/examples/seats.rs) uses the default
+JSON storage. Inventory keeps its existing binary records, JSON receipt
+format and SQL tables through a [custom adapter](src/store.rs).
+See the [paired comparison](TYPED.md) for the cost of the change.
+
 ## What merges
 
 Here is the mixed batch from the [browser](index.html). Each helper
@@ -72,7 +95,7 @@ and a receipt per new command. A reader can see the batch before or
 after commit. The intermediate counts belong to the receipts.
 
 The [Rust rules](src/model.rs) have no locks or I/O. The
-[owner](src/main.rs) takes up to 32 already queued requests in admission
+[writer](../ops/src/lib.rs) takes up to 32 already queued requests in admission
 order. The [store](src/store.rs) publishes the counts and receipts in
 one RamDB sync or SQLite transaction before releasing replies. Quotes
 use a single committed RamDB read view or one SQL statement.
@@ -97,7 +120,10 @@ This is a trusted loopback demo. There is no authentication, receipt
 expiry, background RamDB snapshot policy or remote recovery. Prices
 stay fixed. Receipts and the WAL can grow without bound.
 
-## What changed on hog1
+## Original hog1 comparison
+
+These measurements used [the original inventory implementation](https://github.com/vmunix/ramdb-workerd/tree/ec8fdbaa10ac9e9320fc5c76cc46da18d186c85b/inventory).
+See [typed operations](TYPED.md) for the new results.
 
 RamDB's largest advantage came when quotes and reservations ran
 together. In native Rust it served 15.46 times the mixed traffic
@@ -149,7 +175,8 @@ per write request. The batch numbers assume the caller already has
 
 ### Reproduce
 
-On Linux, from this directory after installing the root npm dependencies,
+For the original code check out `ec8fdba`. The same workload runs on
+the current version. From this directory on Linux, install the root npm dependencies,
 use Go, taskset and two disjoint CPU sets. The correctness test also
 runs on macOS.
 

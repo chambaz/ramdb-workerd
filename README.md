@@ -44,10 +44,36 @@ const count = await counters.update("blue", draft => ++draft.count);
 can run twice if there's a version conflict. Keep the callback synchronous
 and only change the draft.
 
-For a different workload, try [live inventory](inventory/README.md).
-Compare 1,024 offers in one call, then send 32 buyers after the last
-16 units. This local example runs with native Rust, a Worker service
-binding or a SQLite Durable Object. It uses its own inventory API.
+## Try the same inventory app with and without a Worker
+
+[Live inventory](inventory/README.md) compares up to 1,024 offers in
+one request, then lets 32 buyers compete for 16 units. Each buyer sends
+a reservation and an order ID. If the reply gets lost, the same order
+gets the same answer after a restart.
+
+You can [write the reservation rule in Rust](inventory/src/model.rs).
+The [typed operations prototype](ops/README.md) runs the rules in order,
+combines writes to the same item and saves each buyer's result. Run it
+directly with Rust or call it from stock workerd. This experiment uses
+local disk and a separate API. For bucket recovery use the binding above.
+
+```sh
+cd inventory
+python3 run.py native
+```
+
+In [two local runs](inventory/TYPED.md) with two million offers, native
+Rust with RamDB averaged 127,991 requests/s on mixed traffic. The same
+Rust server with SQLite handled 8,418. Calling the RamDB server through
+stock workerd brought throughput down to 9,947 requests/s. The typed API
+kept mixed throughput close to the original. Native RamDB handled 4.3%
+fewer commands/s in large batches. We used inventory's binary records
+and local commits without bucket publication. The default JSON store
+wasn't benchmarked.
+
+Use Python 3.11+, Rust 1.96+, pkg-config and SQLite development headers.
+For the Worker comparison, install the root npm dependencies first and
+run `python3 run.py worker` or `python3 run.py stock` instead.
 
 ## Run the counter
 
