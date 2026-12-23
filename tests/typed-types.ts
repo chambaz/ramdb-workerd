@@ -5,12 +5,13 @@ declare const dynamic: boolean;
 const mixed = defineStore({ x: dynamic ? counter() : set() }).bind(binding);
 // @ts-expect-error x may be a set
 (await mixed.read(1)).x.toFixed();
-const db = defineStore({
+export const inventory = defineStore({
   stock: counter(),
   returns: counter(),
   price: integer(),
   purchasers: set(),
-}).bind(binding);
+});
+export const db = inventory.bind(binding);
 const opts = { id: "sale" };
 const row = await db.read(1);
 await db.assign(1, { price: row.stock }, opts);
@@ -27,3 +28,37 @@ db.increment(1, { stok: 1 }, opts);
 db.increment(1, { stock: 1 });
 // @ts-expect-error string members only
 db.add(1, { purchasers: 1 }, opts);
+
+const { edit } = db;
+export const purchase = edit.decrement(1, { stock: 1 });
+const guarded = { id: "127", where: { price: 199 } };
+// @ts-expect-error a staged edit must not have its own ID
+edit.decrement(1, { stock: 1 }, guarded);
+// @ts-expect-error increment has no guard
+db.increment(1, { stock: 1 }, guarded);
+const plain = await db.decrement(1, { stock: 1 }, opts);
+if (plain.status === "rejected") {
+  const reason: "below_min" = plain.reason;
+}
+const basket = await db.transaction("123", [
+  edit.decrement(1, { stock: 1 }, { where: { price: 199 } }),
+  edit.add(1, { purchasers: "ana" }),
+]);
+if (basket.status === "applied") {
+  basket.replies[0].value.toFixed();
+  const changed: boolean = basket.replies[1].changed;
+  // @ts-expect-error set edits do not return numbers
+  basket.replies[1].value;
+}
+await db.decrement(1, { stock: 1 }, { id: "124", where: { price: 199 } });
+// @ts-expect-error no standalone receipt ID on staged edits
+edit.decrement(1, { stock: 1 }, opts);
+// @ts-expect-error only integer fields can be guards
+edit.decrement(1, { stock: 1 }, { where: { stock: 1 } });
+// @ts-expect-error only decrement accepts a guard
+edit.increment(1, { stock: 1 }, { where: { price: 1 } });
+// @ts-expect-error an already running write is not an edit
+db.transaction("125", [db.increment(1, { stock: 1 }, opts)]);
+const other = defineStore({ n: counter() }).bind(binding);
+// @ts-expect-error incompatible schema
+db.transaction("126", [other.edit.increment(1, { n: 1 })]);

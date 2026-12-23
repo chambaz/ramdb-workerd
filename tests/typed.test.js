@@ -6,6 +6,84 @@ const fields = { stock: counter({ min: 0 }), price: integer(), names: set() };
 const store = defineStore(fields);
 const opts = { id: "order" };
 
+test("edits capture input without I/O, then submit one ordered request", async () => {
+  const requests = [];
+  const reply = { status: "applied", replies: [{ value: 2 }, { changed: false }] };
+  const db = store.bind({
+    async fetch(url, init) {
+      requests.push([url, JSON.parse(init.body)]);
+      return Response.json(reply);
+    },
+  });
+  const where = { price: 199 };
+  const stock = { stock: 1 };
+  const edits = [db.edit.decrement(7, stock, { where }), db.edit.add(7, { names: "ana" })];
+  where.price = 250;
+  stock.stock = 3;
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await db.transaction("order", edits), reply);
+  assert.deepEqual(requests, [
+    [
+      "http://store/typed/v1/transaction",
+      {
+        schema: fields,
+        id: "order",
+        edits: [
+          {
+            key: 7,
+            op: {
+              kind: "decrement",
+              field: "stock",
+              by: 1,
+              where: { field: "price", equals: 199 },
+            },
+          },
+          { key: 7, op: { kind: "add", field: "names", value: "ana" } },
+        ],
+      },
+    ],
+  ]);
+});
+
+test("invalid conditions and foreign or incomplete baskets fail before I/O", async () => {
+  const db = store.bind({ fetch: assert.fail });
+  const one = db.edit.increment(1, { stock: 2 });
+  const guard = { where: { price: 199 } };
+  assert.throws(() => db.edit.decrement(1, { stock: 1 }, undefined, guard), { code: "invalid" });
+  await assert.rejects(db.decrement(1, { stock: 1 }, opts, guard), { code: "invalid" });
+  const other = defineStore(fields).bind({ fetch: assert.fail });
+  for (const edits of [
+    [],
+    Array(65).fill(one),
+    [one, other.edit.increment(1, { stock: 1 })],
+    [one, Promise.resolve()],
+    [one, {}],
+    Array(1),
+  ]) {
+    await assert.rejects(db.transaction("order", edits), { code: "invalid" });
+  }
+  for (const where of [null, {}, { stock: 1 }, { price: 1.1 }, { price: 1, x: 2 }]) {
+    assert.throws(() => db.edit.decrement(1, { stock: 1 }, { where }), { code: "invalid" });
+    await assert.rejects(db.decrement(1, { stock: 1 }, { ...opts, where }), { code: "invalid" });
+  }
+});
+
+test("an incomplete or impossible decision cannot confirm a basket", async () => {
+  for (const data of [
+    { status: "applied", replies: [] },
+    { status: "applied", replies: [{ changed: true }] },
+    { status: "applied", replies: [{ value: -1 }] },
+    { status: "applied", replies: [{ value: 1, rejected: "below_min" }] },
+    { status: "rejected", index: 1, reason: "below_min" },
+    { status: "rejected", index: 0, reason: "condition_failed" },
+  ]) {
+    const db = store.bind({ fetch: async () => Response.json(data) });
+    await assert.rejects(db.transaction("order", [db.edit.decrement(1, { stock: 1 })]), {
+      code: "outcome_unknown",
+    });
+  }
+});
+
 test("one operation, no callback read or automatic retry", async () => {
   const requests = [];
   const db = store.bind({

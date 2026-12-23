@@ -11,13 +11,36 @@ use axum::{
     routing::post,
 };
 use model::{Edit, Reply, Row, Schema};
-use ramdb_ops::{Receipt, Table, View};
+use ramdb_ops::{Decision, Receipt, Table, View};
 use serde::Deserialize;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::OnceCell;
 
 const METADATA: u32 = u32::MAX;
+
+// Serde also accepts positional arrays for structs. Wire fields must be named:
+// a malformed line or condition must never turn into a durable decision.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Named<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(Named(std::marker::PhantomData))
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Error {
@@ -125,6 +148,23 @@ struct Submit {
     op: Edit,
 }
 
+const MAX_EDITS: usize = 64;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transaction {
+    schema: Schema,
+    id: String,
+    edits: Vec<Object<Line>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    key: u32,
+    op: Edit,
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -170,10 +210,42 @@ async fn submit(
     .into_response())
 }
 
+async fn transaction(
+    State(owner): State<Arc<Owner>>,
+    body: Result<Json<Object<Transaction>>, JsonRejection>,
+) -> Result<Response, Error> {
+    let Json(Object(Transaction { schema, id, edits })) = body.map_err(|_| Error::Invalid)?;
+    if !valid_id(&id) || !(1..=MAX_EDITS).contains(&edits.len()) {
+        return Err(Error::Invalid);
+    }
+    // Validate even the suffix after a possible rejection before pinning a schema or ID.
+    let mut resolved = Vec::with_capacity(edits.len());
+    for Object(Line { key, op }) in edits {
+        if key == METADATA {
+            return Err(Error::Invalid);
+        }
+        resolved.push((key, op.resolve(&schema).ok_or(Error::Invalid)?));
+    }
+    let store = owner.get(schema).await?;
+    let Receipt::Reply(decision) = store.table.try_all(id, resolved).await? else {
+        return Err(Error::Conflict);
+    };
+    Ok(Json(match decision {
+        Decision::Applied { replies } => json!({"status":"applied","replies":replies}),
+        Decision::Rejected {
+            index,
+            reason: Reply::Rejected(reason),
+        } => json!({"status":"rejected","index":index,"reason":reason}),
+        Decision::Rejected { .. } => return Err(Error::Stopped),
+    })
+    .into_response())
+}
+
 pub(super) fn binding(path: PathBuf) -> Router {
     Router::new()
         .route("/typed/v1/read", post(read))
         .route("/typed/v1/submit", post(submit))
+        .route("/typed/v1/transaction", post(transaction))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(Arc::new(Owner {
             path,

@@ -98,7 +98,7 @@ try {
     copyFileSync(file, join(stage, basename(file)));
   const meta = {
     name: "ramdb-workerd",
-    version: "0.1.0-preview.7",
+    version: "0.1.0-preview.8",
     private: true,
     type: "module",
     license: root.license,

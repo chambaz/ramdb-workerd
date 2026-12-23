@@ -53,7 +53,7 @@ const sale = await db.decrement(7, { stock: 1 }, { id: "sale-1" });
 const item = await db.read(7);
 ```
 
-Each write is independent. Send a change to one field, not a replacement
+Each write above is independent. Send a change to one field, not a replacement
 row. `read` returns committed state. Missing fields start at zero or `[]`.
 
 - `increment` and `decrement` take positive safe integers. Optional inclusive
@@ -63,7 +63,7 @@ row. `read` returns committed state. Missing fields start at zero or `[]`.
   up to 64 distinct members, each 1–48 UTF-8 bytes without control characters.
   Reads return members in UTF-8 byte order.
 - An `applied` result has `value` for numbers or `changed` for sets.
-  `rejected` has a reason: `below_min`, `above_max`, or `set_full`.
+  `rejected` has a reason: `below_min`, `above_max`, `set_full` or `condition_failed`.
   Same ID and input replay the original result, even after a restock.
   A different operation or key with that ID returns `conflict`.
 - Use IDs unique across the store (1–64 ASCII letters, digits, `_`, `-`).
@@ -79,13 +79,58 @@ Keep the schema stable across restarts. Use a fresh project directory for
 a different schema. Typed mode requires an explicit entry file and local
 disk. The Wrangler, build and bucket instructions below use `objects()`.
 
+### Reserve a basket
+
+`db.edit` builds edits locally. `db.transaction` sends them together in one
+request. Pass one ID and 1–64 edits from the same store declaration.
+
+```ts
+const { edit } = db;
+const sale = await db.transaction("order-123", [
+  edit.decrement(17, { stock: 3 }, { where: { price: 199 } }),
+  edit.decrement(18, { stock: 2 }, { where: { price: 120 } }),
+  edit.decrement(19, { stock: 5 }, { where: { price: 250 } }),
+]);
+if (sale.status === "rejected") console.log(sale.index, sale.reason);
+```
+
+The writer checks `where` before subtracting. A different price returns
+`condition_failed`. A guard compares one integer on the same record.
+For a single purchase, use `db.decrement(17, { stock: 3 }, { id, where: { price: 199 } })`.
+This starts a write immediately. Do not put an immediate write in a basket.
+
+The writer evaluates edits in order. A repeated key sees the previous edits.
+On success, `sale.replies` contains a `value` or `changed` for each step.
+A duplicate set addition succeeds with `changed: false`. On rejection,
+`index` identifies the first failed edit, starting at zero. No edits apply.
+The ID covers the whole ordered input, including guards and skipped lines.
+Reusing it for a single write or a different basket returns `conflict`.
+
+Try this with `demo/typed.ts` on a fresh store:
+
+```sh
+order() { curl -sS -X POST -H "Idempotency-Key: $1" "localhost:8787/basket$2"; echo; }
+order setup /setup
+order order-123           # line 3 fails; stock stays [10,8,2]
+order shipment /restock
+order order-123           # same rejection, even after restock
+order order-124           # succeeds; stock becomes [7,6,0]
+curl localhost:8787/basket
+```
+
+The demo reads each stock separately. Concurrent orders can commit between
+reads. Upgrade the SDK and owner together. Preview.8 replays preview.7
+receipts and checks mutation option names, so pass only `id` and, for a
+decrement, an optional `where`. Preview.7 ignores `where`. Do not downgrade
+a store after writing guarded operations or baskets.
+
 ## Try it in an existing project
 
 From your project root install the supplied tarball. Keep it with your
 project if you need to reinstall from the lockfile.
 
 ```sh
-npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.7.tgz
+npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.8.tgz
 ```
 
 Keep your existing routes. Import `objects` and add a branch to your fetch

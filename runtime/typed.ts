@@ -17,10 +17,53 @@ type Row<S extends Schema> = {
 type RequestId = { id: string };
 type Action = "increment" | "decrement" | "assign" | "add" | "remove";
 type Kind<A> = A extends "assign" ? "integer" : A extends "add" | "remove" ? "set" : "counter";
-type Result<A> =
-  | ({ status: "applied" } & (Kind<A> extends "set" ? { changed: boolean } : { value: number }))
-  | { status: "rejected"; reason: "below_min" | "above_max" | "set_full" }
+type Reason = "below_min" | "above_max" | "set_full" | "condition_failed";
+type Reply<A> = A extends "add" | "remove" ? { changed: boolean } : { value: number };
+type Rejection<A, O> = A extends "decrement"
+  ? "below_min" | ("where" extends keyof O ? "condition_failed" : never)
+  : A extends "increment"
+    ? "above_max"
+    : A extends "add"
+      ? "set_full"
+      : never;
+type Result<A, O> =
+  | ({ status: "applied" } & Reply<A>)
+  | { status: "rejected"; reason: Rejection<A, O> }
   | { status: "conflict" };
+
+type Guard<S extends Schema> = { where: One<S, "integer">; id?: never };
+type Options<S extends Schema, A> = RequestId &
+  (A extends "decrement" ? { where?: One<S, "integer"> } : { where?: never });
+declare const staged: unique symbol;
+export type Edit<S, A extends Action = Action> = {
+  readonly [staged]: { schema: (s: S) => S; kind: A };
+};
+type Decision<E extends readonly { readonly [staged]: { kind: Action } }[]> =
+  | { status: "applied"; replies: { [I in keyof E]: Reply<E[I][typeof staged]["kind"]> } }
+  | { status: "rejected"; index: number; reason: Reason }
+  | { status: "conflict" };
+
+export type BoundStore<S extends Schema> = {
+  read(key: number): Promise<Row<S>>;
+  edit: {
+    [A in Action]: (
+      key: number,
+      change: One<S, Kind<A>>,
+      ...args: A extends "decrement" ? [options?: Guard<S>] : []
+    ) => Edit<S, A>;
+  };
+  transaction<const E extends readonly Edit<S>[]>(id: string, edits: E): Promise<Decision<E>>;
+} & {
+  [A in Action]: <O extends Options<S, A>>(
+    key: number,
+    change: One<S, Kind<A>>,
+    options: O,
+  ) => Promise<Result<A, O>>;
+};
+
+export interface TypedStore<S extends Schema> {
+  bind(binding: Binding): BoundStore<S>;
+}
 
 type Code = "invalid" | "schema_mismatch" | "busy" | "unavailable" | "outcome_unknown";
 export class StoreError extends Error {
@@ -60,6 +103,10 @@ export function set() {
 
 function validateKey(key: number) {
   check(Number.isInteger(key) && key >= 0 && key < 0xffffffff, "Invalid record key");
+}
+
+function validateId(id: string) {
+  check(typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id), "Invalid request ID");
 }
 
 function operation(schema: Schema, kind: Action, change: object) {
@@ -106,23 +153,86 @@ function validRow(schema: Schema, data: Record<string, unknown>) {
   );
 }
 
-function validDecision(kind: Action, data: Record<string, unknown>) {
-  const member = kind === "add" || kind === "remove";
-  if (data.status === "applied")
-    return member ? typeof data.changed === "boolean" : Number.isSafeInteger(data.value);
+type Line = {
+  key: number;
+  op: ReturnType<typeof operation> & { where?: { field: string; equals: number } };
+};
+type Body = { schema: Schema } & (
+  | { key: number }
+  | (Line & RequestId)
+  | { id: string; edits: Line[] }
+);
+
+function line(schema: Schema, key: number, kind: Action, change: object, options: object): Line {
+  validateKey(key);
+  const op = operation(schema, kind, change);
+  check(
+    options != null &&
+      typeof options === "object" &&
+      Object.keys(options).every((k) => k === "id" || (k === "where" && kind === "decrement")),
+    "Invalid mutation options",
+  );
+  if (!("where" in options)) return { key, op };
+  const where = options.where;
+  check(
+    where != null && typeof where === "object" && Object.keys(where).length === 1,
+    "Expected one integer condition",
+  );
+  const [field, equals] = Object.entries(where)[0];
+  check(
+    schema[field]?.kind === "integer" && Number.isSafeInteger(equals),
+    "Expected an integer condition",
+  );
+  return { key, op: { ...op, where: { field, equals } } };
+}
+
+function validReply(schema: Schema, op: Line["op"], data: Record<string, unknown>) {
+  if (!data || typeof data !== "object" || Object.keys(data).length !== 1) return false;
+  const field = schema[op.field];
+  if (field.kind === "set") return typeof data.changed === "boolean";
+  const value = data.value;
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) return false;
+  return field.kind === "integer" ? value === op.value : value >= field.min && value <= field.max;
+}
+
+function validRejection({ kind, where }: Line["op"], reason: unknown) {
   return (
-    data.status === "rejected" &&
-    ((kind === "add" && data.reason === "set_full") ||
-      (kind === "increment" && data.reason === "above_max") ||
-      (kind === "decrement" && data.reason === "below_min"))
+    (kind === "add" && reason === "set_full") ||
+    (kind === "increment" && reason === "above_max") ||
+    (kind === "decrement" && reason === "below_min") ||
+    (where !== undefined && reason === "condition_failed")
   );
 }
 
-async function send(
-  binding: Binding,
-  body: { schema: Schema; key: number; id?: string; op?: ReturnType<typeof operation> },
-) {
-  const route = body.op ? "submit" : "read";
+function validResponse(body: Body, data: Record<string, unknown>) {
+  if ("edits" in body) {
+    const { replies, index } = data;
+    if (data.status === "applied")
+      return (
+        Array.isArray(replies) &&
+        replies.length === body.edits.length &&
+        replies.every((reply, i) => validReply(body.schema, body.edits[i].op, reply))
+      );
+    return (
+      data.status === "rejected" &&
+      typeof index === "number" &&
+      Number.isInteger(index) &&
+      index >= 0 &&
+      index < body.edits.length &&
+      validRejection(body.edits[index].op, data.reason)
+    );
+  }
+  if ("op" in body) {
+    const { status, ...reply } = data;
+    return status === "applied"
+      ? validReply(body.schema, body.op, reply)
+      : status === "rejected" && validRejection(body.op, data.reason);
+  }
+  return validRow(body.schema, data);
+}
+
+async function send(binding: Binding, body: Body) {
+  const route = "edits" in body ? "transaction" : "op" in body ? "submit" : "read";
   try {
     const response = await binding.fetch(`http://store/typed/v1/${route}`, {
       method: "POST",
@@ -131,9 +241,9 @@ async function send(
     });
     const data = await response.json();
     if (response.status === 200 && data && typeof data === "object") {
-      if (body.op ? validDecision(body.op.kind, data) : validRow(body.schema, data)) return data;
+      if (validResponse(body, data)) return data;
     }
-    if (body.op && response.status === 409 && data.code === "conflict")
+    if ("id" in body && response.status === 409 && data.code === "conflict")
       return { status: "conflict" };
     if (response.status === 409 && data.code === "schema_mismatch")
       throw new StoreError("schema_mismatch", "Schema differs from .ramdb/typed/");
@@ -146,7 +256,7 @@ async function send(
 }
 
 /** One local typed store per Worker. Bind inside the request handler. */
-export function defineStore<const S extends Schema>(fields: S) {
+export function defineStore<const S extends Schema>(fields: S): TypedStore<S> {
   check(fields != null && typeof fields === "object", "Expected a schema");
   const names = Object.keys(fields);
   check(names.length > 0 && names.length <= 8, "Specify 1–8 fields");
@@ -175,22 +285,70 @@ export function defineStore<const S extends Schema>(fields: S) {
         throw new StoreError("invalid", `Invalid field: ${name}`);
     }
   }
+  // Tokens keep the captured arguments private and cannot cross store declarations.
+  const lines = new WeakMap<Edit<S>, Line>();
+  function builder<A extends Action>(kind: A) {
+    return (
+      key: number,
+      change: One<S, Kind<A>>,
+      ...args: A extends "decrement" ? [options?: Guard<S>] : []
+    ): Edit<S, A> => {
+      const [options] = args;
+      check(args.length <= 1, "Unexpected edit arguments");
+      if (options !== undefined) {
+        check(
+          options != null &&
+            typeof options === "object" &&
+            "where" in options &&
+            !("id" in options),
+          "Expected a condition without an ID",
+        );
+      }
+      const token = {} as Edit<S, A>;
+      lines.set(token, line(schema, key, kind, change, options ?? {}));
+      return token;
+    };
+  }
+  const edit = {
+    increment: builder("increment"),
+    decrement: builder("decrement"),
+    assign: builder("assign"),
+    add: builder("add"),
+    remove: builder("remove"),
+  };
   return {
     bind(binding: Binding) {
       function mutation<A extends Action>(kind: A) {
-        return async (
+        return async <O extends Options<S, A>>(
           key: number,
           change: One<S, Kind<A>>,
-          options: RequestId,
-        ): Promise<Result<A>> => {
-          validateKey(key);
+          options: O,
+          ...extra: never[]
+        ): Promise<Result<A, O>> => {
+          check(!extra.length, "Unexpected mutation arguments");
           const id = options?.id;
-          check(typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id), "Invalid request ID");
-          const op = operation(schema, kind, change);
-          return send(binding, { schema, key, id, op });
+          validateId(id);
+          return send(binding, { schema, id, ...line(schema, key, kind, change, options) });
         };
       }
       return {
+        edit,
+        async transaction<const E extends readonly Edit<S>[]>(
+          id: string,
+          input: E,
+        ): Promise<Decision<E>> {
+          validateId(id);
+          check(Array.isArray(input), "Expected an array of edits");
+          const count = input.length;
+          check(count >= 1 && count <= 64, "Expected 1–64 edits");
+          const edits: Line[] = [];
+          for (let i = 0; i < count; i++) {
+            const item = lines.get(input[i]);
+            check(item !== undefined, "Use db.edit from this store");
+            edits.push(item);
+          }
+          return send(binding, { schema, id, edits });
+        },
         async read(key: number): Promise<Row<S>> {
           validateKey(key);
           return send(binding, { schema, key });

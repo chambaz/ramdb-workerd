@@ -45,11 +45,40 @@ pub(super) fn valid(schema: &Schema) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Edit {
-    Increment { field: String, by: i64 },
-    Decrement { field: String, by: i64 },
-    Assign { field: String, value: i64 },
-    Add { field: String, value: String },
-    Remove { field: String, value: String },
+    Increment {
+        field: String,
+        by: i64,
+    },
+    Decrement {
+        field: String,
+        by: i64,
+        #[serde(rename = "where", default, deserialize_with = "guard")]
+        condition: Option<Guard>,
+    },
+    Assign {
+        field: String,
+        value: i64,
+    },
+    Add {
+        field: String,
+        value: String,
+    },
+    Remove {
+        field: String,
+        value: String,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Guard {
+    pub field: String,
+    pub equals: i64,
+}
+
+// Only omission means unconditional. An explicit null is a malformed guard.
+fn guard<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Guard>, D::Error> {
+    super::Object::<Guard>::deserialize(d).map(|g| Some(g.0))
 }
 
 // Only validated operations reach the writer. Bounds come from the store,
@@ -61,6 +90,8 @@ pub(super) enum Op {
         by: i64,
         min: i64,
         max: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<Guard>,
     },
     Assign {
         field: String,
@@ -75,20 +106,35 @@ pub(super) enum Op {
 
 impl Edit {
     pub(super) fn resolve(self, schema: &Schema) -> Option<Op> {
-        let increment = matches!(self, Self::Increment { .. });
-        let add = matches!(self, Self::Add { .. });
-        match self {
-            Self::Increment { field, by } | Self::Decrement { field, by } => {
-                let Field::Counter { min, max } = *schema.get(&field)? else {
+        let delta = |field: String, by: i64, condition: Option<Guard>| {
+            let Field::Counter { min, max } = *schema.get(&field)? else {
+                return None;
+            };
+            if let Some(guard) = &condition {
+                let Field::Integer {} = schema.get(&guard.field)? else {
                     return None;
                 };
-                (1..=MAX).contains(&by).then(|| Op::Delta {
-                    field,
-                    by: if increment { by } else { -by },
-                    min,
-                    max,
-                })
+                if !(-MAX..=MAX).contains(&guard.equals) {
+                    return None;
+                }
             }
+            Some(Op::Delta {
+                field,
+                by,
+                min,
+                max,
+                condition,
+            })
+        };
+        let add = matches!(self, Self::Add { .. });
+        match self {
+            Self::Increment { field, by } if (1..=MAX).contains(&by) => delta(field, by, None),
+            Self::Decrement {
+                field,
+                by,
+                condition,
+            } if (1..=MAX).contains(&by) => delta(field, -by, condition),
+            Self::Increment { .. } | Self::Decrement { .. } => None,
             Self::Assign { field, value } => {
                 let Field::Integer {} = schema.get(&field)? else {
                     return None;
@@ -145,6 +191,7 @@ impl Row {
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Reason {
+    ConditionFailed,
     BelowMin,
     AboveMax,
     SetFull,
@@ -166,6 +213,19 @@ impl Record for Row {
         let Self::Data(values) = self else {
             unreachable!("reserved metadata key")
         };
+        if let Op::Delta {
+            condition: Some(guard),
+            ..
+        } = op
+        {
+            let Value::Number(actual) = values.get(&guard.field).unwrap_or(&Value::Number(0))
+            else {
+                unreachable!("schema mismatch")
+            };
+            if *actual != guard.equals {
+                return Change::Keep(Reply::Rejected(Reason::ConditionFailed));
+            }
+        }
         let mut next = values.clone();
         let reply = match op {
             Op::Delta {
@@ -173,6 +233,7 @@ impl Record for Row {
                 by,
                 min,
                 max,
+                ..
             } => {
                 let Value::Number(n) = next.entry(field.clone()).or_insert(Value::Number(0)) else {
                     unreachable!("schema mismatch")

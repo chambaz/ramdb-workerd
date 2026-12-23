@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { available } from "../tools/hosts.mjs";
 import { bucket } from "../demo/bucket.mjs";
 
-const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.7.tgz");
+const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.8.tgz");
 const root = mkdtempSync("/tmp/package check-");
 const cli = join(root, "node_modules/.bin/ramdb-workerd");
 const entry = "src/main.ts";
@@ -96,7 +96,10 @@ try {
     process.execPath,
     [
       resolve("node_modules/typescript/bin/tsc"),
-      "--noEmit",
+      "--declaration",
+      "--emitDeclarationOnly",
+      "--outDir",
+      "types",
       "--strict",
       "--target",
       "es2022",
@@ -152,7 +155,25 @@ try {
   const reopened = await typed();
   assert.deepEqual(await race(reopened), results);
   assert.deepEqual(await (await reopened.get()).json(), { stock: 1, price: 0, purchasers: [] });
+  const stocks = async (host) => (await host.get("/basket")).json();
+  await post(reopened, "/basket/setup", "setup");
+  const rejection = { status: "rejected", index: 2, reason: "below_min" };
+  const success = { status: "applied", replies: [{ value: 7 }, { value: 6 }, { value: 0 }] };
+  assert.deepEqual(await post(reopened, "/basket", "seed"), { status: "conflict" });
+  assert.deepEqual(await post(reopened, "/basket", "123"), rejection);
+  assert.deepEqual(await stocks(reopened), [10, 8, 2]);
+  await post(reopened, "/basket/restock", "oranges");
+  assert.deepEqual(await post(reopened, "/basket", "123"), rejection);
+  assert.deepEqual(await stocks(reopened), [10, 8, 5]);
+  assert.deepEqual(await post(reopened, "/basket", "124"), success);
   await reopened.stop();
+  const replay = await typed();
+  assert.deepEqual(await post(replay, "/basket", "123"), rejection);
+  assert.deepEqual(await post(replay, "/basket", "124"), success);
+  assert.deepEqual(await post(replay, "/restock", "124"), { status: "conflict" });
+  assert.deepEqual(await stocks(replay), [7, 6, 0]);
+  await replay.stop();
+  console.log("PASS atomic basket, rollback, restock and replay after restart");
   console.log(
     "PASS typed Worker: concurrent setup, last unit, conflict, restock and restart replay",
   );
