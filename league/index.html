@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matchday · City League</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#102e30;--green:#006451;--line:#dde6e2;--paper:#f2f5f1}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{width:min(1110px,94%);margin:auto}
+header{background:#083e37;color:white;overflow:hidden}
+header>div{position:relative;display:flex;align-items:center;justify-content:space-between;min-height:126px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(32px,5vw,46px);letter-spacing:-2px;font-weight:850;line-height:1.1}
+h2{font-size:20px;letter-spacing:-.7px}
+p,small{color:#536c69;font-size:14px}
+header p{color:#bde3d3;margin-top:6px}
+#pitchArt{position:absolute;right:15%;transform:rotate(-18deg);opacity:.35}
+#live{position:relative;border:1px solid #639289;padding:7px 14px;border-radius:24px;font-size:14px;background:#083e37}
+#live:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#c5f56e;margin-right:8px}
+#live.off:before{background:#ff9176}
+main{display:grid;grid-template-columns:1.6fr 1fr;gap:22px;align-items:start;padding:26px 0}
+article{background:white;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+article h2+small{font-size:13px}
+.pad,aside article{padding:19px 22px}
+table{border-collapse:collapse;width:100%;text-align:center;font-size:14px}
+th,td{padding:9px 5px;border-top:1px solid #e8eeeb}
+th{font-size:12px;color:#48635e;background:#f7faf8}
+td:nth-child(2),th:nth-child(2){text-align:left;font-weight:650}
+td:last-child{font-weight:800;color:var(--green)}
+td:first-child{width:40px;color:#59726d}
+tr.hit{background:#f0fbdc}
+.badge{display:inline-block;vertical-align:middle;width:15px;height:18px;margin-right:10px;clip-path:polygon(0 0,100% 0,96% 68%,82% 86%,50% 100%,18% 86%,4% 68%);background:linear-gradient(60deg,var(--color) 40%,#fffd 40% 55%,var(--color) 55%)}
+aside{display:grid;gap:16px}
+button,select,input{font:inherit;border:1px solid #cbd9d4;background:white;color:inherit;border-radius:9px;padding:10px;min-width:0;cursor:pointer}
+button{font-weight:650}
+button:hover,select:hover{border-color:var(--green)}
+button:disabled{opacity:.55;cursor:default}
+#post{background:var(--green);color:white;border-color:transparent}
+#post:hover{background:#064d40}
+#post,#simulate,#expire{width:100%;margin-top:12px}
+#simulate{background:#e9f7e1;border-color:#deeed6}
+#expire{font-size:14px}
+.club{display:grid;grid-template-columns:1fr 78px;gap:12px;margin-top:11px}
+input{font-size:23px;font-weight:750;text-align:center;padding:6px}
+#fixture{padding:13px 0 4px;border-top:1px solid var(--line);margin:16px 0 0}
+#message{margin-top:16px;color:#295c51}
+#message.error{color:#9c3922}
+#receipt{background:#e6f1ed;border-color:#d5e6df}
+#receipt p{margin-top:8px;overflow-wrap:anywhere}
+#saved{font-weight:670;font-size:17px;color:var(--ink)}
+#replay{padding:7px 14px;font-size:14px}
+#rule{margin-top:10px}
+#metrics{display:flex;justify-content:space-between;gap:8px;padding:15px 20px;border-top:1px solid var(--line);color:#526962;font-size:13px}
+#pitch{padding:6px 10px}
+@media(max-width:840px){main{display:flex;flex-direction:column}main>*,aside{width:100%}aside{order:-1;grid-template-columns:1fr 1fr;align-items:start}#pitchArt{right:0}}
+@media(max-width:660px){aside{display:contents}main{gap:14px;padding-top:16px}aside article{order:-1}#receipt{order:1}#rules{order:2}#standings{order:0}#pitchArt{display:none}header>div{min-height:96px}header p{font-size:12px}#live{padding:6px 9px}th,td{padding:8px 3px;font-size:12px}td:first-child{width:24px}.badge{margin-right:6px;width:12px;height:15px}.pad,aside article{padding:16px}}
+</style>
+<header><div>
+<svg id="pitchArt" width="340" height="245" viewBox="0 0 340 245" aria-hidden="true" fill="none" stroke="#a9e3be" stroke-width="2">
+<path d="M8 12H332V233H8ZM170 12V233M8 58H66V187H8M332 58H274V187H332M8 94H32V151H8M332 94H308V151H332"/>
+<circle cx="170" cy="122" r="39"/><circle cx="170" cy="122" r="3" fill="#a9e3be"/>
+<path d="M66 93Q97 122 66 151M274 93Q243 122 274 151"/>
+</svg>
+<div><h1>Matchday</h1><p>City League · Live standings</p></div><span id="live">Connecting</span>
+</div></header>
+<main>
+<article id="standings">
+<div class="row pad"><h2>League table</h2><small id="matches"></small></div>
+<table><thead><tr><th>#</th><th>Club</th><th>P</th><th>W</th><th>D</th><th>L</th><th>GD</th><th>Pts</th></tr></thead><tbody id="rows"></tbody></table>
+<div id="metrics"><span id="check"></span><span id="version"></span></div>
+</article>
+<aside>
+<article>
+<div class="row"><h2>Post a result</h2><select aria-label="Pitch" id="pitch"></select></div>
+<div class="row" id="fixture"><small id="number"></small><small>Goals</small></div>
+<form id="entry">
+<div class="club"><select aria-label="Home team" id="home"></select><input id="a" aria-label="Home goals" type="number" min="0" max="99" value="2" required></div>
+<div class="club"><select aria-label="Away team" id="away"></select><input id="b" aria-label="Away goals" type="number" min="0" max="99" value="1" required></div>
+<button id="post" disabled>Post score</button>
+</form>
+<button id="simulate" disabled>Play 8 matches in parallel</button>
+<p role="status" id="message">Start with a score. Watch both clubs move in the same update.</p>
+</article>
+<article id="receipt">
+<div class="row"><h2>Last manual result</h2><button id="replay" disabled>Replay</button></div>
+<p id="saved">No score yet</p>
+<p id="reply">Replay sends the same match number. Points count once.</p>
+<button id="expire" disabled>Fill the receipt window</button>
+<p id="window"></p>
+</article>
+<article id="rules">
+<h2>Reading the table</h2>
+<p id="rule">A win earns three points and a draw earns one. Goal difference breaks ties, then goals scored. Each pitch numbers its own results.</p>
+</article>
+</aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const names = ['Alder Park','Beacon','Canal Town','Dockside','Elm United','Foundry','Grove','Highfield','Ivy Athletic','Juniper','Kingfisher','Linden','Mill End','Northbank','Orchard','Port City'];
+const colors = ['#c44e3b','#4464be','#784da7','#1e817d','#237549','#ee8241','#a73671','#174871','#a67c1f','#007c86','#d44965','#687938','#785947','#444563','#3182bd','#bd542e'];
+for (const id of ['home','away']) names.forEach((name,i)=>$(id).add(new Option(name,i)));
+$('away').value = 1;
+const run = '__RUN__';
+let board, last, busy=false, polling=false, stale=false;
+async function api(path, options) {
+  const response=await fetch(run+path,options);
+  if(response.status===404) {
+    stale=true;
+    $('live').textContent='Reload required';
+    $('live').className='off';
+    buttons();
+    throw Error('Server changed. Reload before posting.');
+  }
+  return response;
+}
+const pitch = () => Number($('pitch').value);
+function buttons() {
+  for (const e of document.querySelectorAll('input,button,select')) e.disabled = stale || busy || !board || Boolean(last?.pending);
+  $('replay').disabled = stale || busy || !last;
+  $('expire').disabled = stale || busy || last?.pending || !last?.answers || !board || board.keep>128 ||
+    board.latest[last.game.pitch]-last.game.number>=board.keep;
+}
+function message(text,problem=false) {
+  $('message').textContent=text;
+  $('message').className=problem?'error':'';
+}
+function detail() {
+  if(!board) return;
+  $('number').textContent='Match #'+(board.latest[pitch()]+1);
+  $('window').textContent='Each pitch keeps '+board.keep+' receipts. Older numbers can’t score again.' +
+    (board.keep>128?' The expiry demo is available with up to 128 receipts.':'');
+  if(last) {
+    const g=last.game;
+    const more = g.number + board.keep - board.latest[g.pitch];
+    $('expire').textContent = more <= 0 ? 'Receipt expired' : 'Play '+more+' more on pitch '+(g.pitch+1);
+    $('saved').textContent=names[g.home]+' '+g.goals[0]+' – '+g.goals[1]+' '+names[g.away];
+    $('reply').textContent='Pitch '+(g.pitch+1)+' · Match #'+g.number+' · '+last.note;
+  }
+}
+$('pitch').onchange=detail;
+function display(data) {
+  if(stale || (board && data.lsn<board.lsn))return;
+  board=data;
+  if(!$('pitch').length) data.latest.forEach((_,i)=>$('pitch').add(new Option('Pitch '+(i+1),i)));
+  const matches=data.latest.reduce((a,b)=>a+b,0);
+  const teams=data.teams.map((t,i)=>({...t,i,gd:t.scored-t.conceded,pts:3*t.wins+t.draws,p:t.wins+t.losses+t.draws}));
+  teams.sort((a,b)=>b.pts-a.pts || b.gd-a.gd || b.scored-a.scored || a.i-b.i);
+  $('rows').innerHTML=teams.map((t,pos)=>'<tr class="'+(last && [last.game.home,last.game.away].includes(t.i)?'hit':'')+'"><td>'+(pos+1)+'</td><td><span class="badge" style="--color:'+colors[t.i]+'"></span>'+names[t.i]+'</td>'+
+    [t.p,t.wins,t.draws,t.losses,t.gd>0?'+'+t.gd:t.gd,t.pts].map(n=>'<td>'+n+'</td>').join('')+'</tr>').join('');
+  $('matches').textContent=matches.toLocaleString()+(matches===1?' match':' matches');
+  const sum=k=>teams.reduce((a,t)=>a+t[k],0);
+  const valid=sum('wins')===sum('losses') && sum('p')===2*matches && sum('scored')===sum('conceded');
+  $('check').textContent=valid?'✓ Totals agree':'Totals disagree';
+  $('version').textContent='Commit '+board.lsn;
+  $('live').textContent='Live';
+  $('live').className='';
+  detail();buttons();
+}
+async function refresh(){
+  try{
+    const r=await api('/api/table');
+    if(!r.ok)throw Error();
+    display(await r.json());
+  } catch {
+    if(stale) {message('The server restarted. Check the season and reload this page.',true);return;}
+    $('live').textContent='Offline';$('live').className='off';
+  }
+}
+class Rejected extends Error {}
+async function post(game) {
+  const r=await api('/api/result',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(game)});
+  if(r.status===410)throw new Rejected('Receipt expired. No points added.');
+  if(r.status===409)throw new Rejected('This number conflicts with another report or skipped a match. Check the table.');
+  if(r.status===400 || r.status===422)throw new Rejected('Invalid score or match number.');
+  if(!r.ok)throw Error('Could not confirm the result.');
+  return r.json();
+}
+async function act(fn){
+  if(stale || busy || !board)return;
+  busy=true;buttons();
+  try{await fn();}
+  catch(e){message(e.message,true);}
+  finally{await refresh();busy=false;detail();buttons();}
+}
+async function submit(){
+  const original=last.answers;
+  last.pending=!original;
+  try{
+    const answers=await post(last.game);
+    if(original && JSON.stringify(answers)!==JSON.stringify(original))throw Error('Reply mismatch');
+    last.pending=false;
+    last.answers=answers;
+    last.note=(original?'Replay matched. ':'')+'Points after this match: '+answers.map(t=>t.points).join(' / ')+'.';
+    message(original?'Same receipt. No points added.':'Result confirmed. Replay it to check the receipt.');
+  } catch(e){
+    if(e instanceof Rejected)last.pending=false;
+    if(last.pending)e=new Error('Missing reply. Use Replay to check this match before posting another.');
+    last.note=e.message;
+    throw e;
+  }
+}
+$('entry').onsubmit=e=>{
+  e.preventDefault();
+  if(last?.pending)return;
+  act(async()=>{
+    const home=+$('home').value,away=+$('away').value;
+    if(home===away)throw Error('Choose two different teams.');
+    last={game:{pitch:pitch(),number:board.latest[pitch()]+1,home,away,goals:[+$('a').value,+$('b').value]}};
+    await submit();
+  });
+};
+$('replay').onclick=()=>act(submit);
+const score=()=>Math.floor(Math.random()*5);
+$('simulate').onclick=()=>act(async()=>{
+  const ids=Array.from({length:16},(_,i)=>i);
+  for(let i=15;i>0;i--){const j=Math.floor(Math.random()*(i+1));[ids[i],ids[j]]=[ids[j],ids[i]];}
+  const results=await Promise.allSettled(Array.from({length:8},(_,i)=>post({
+    pitch:i,number:board.latest[i]+1,home:ids[2*i],away:ids[2*i+1],goals:[score(),score()]
+  })));
+  const confirmed=results.filter(r=>r.status==='fulfilled').length;
+  message(confirmed+' of 8 match results confirmed.',confirmed!==8);
+});
+$('expire').onclick=()=>act(async()=>{
+  const {pitch,number}=last.game;
+  const start=board.latest[pitch];
+  const n=number+board.keep-start;
+  message('Posting '+n+' new results on pitch '+(pitch+1)+'…');
+  for(let i=1;i<=n;i++)await post({pitch,number:start+i,home:i%16,away:(i+5)%16,goals:[score(),score()]});
+  message('Replay the original match now. Its receipt has expired.');
+});
+async function poll(){
+  if(stale||busy||polling)return;
+  polling=true;
+  await refresh();polling=false;
+}
+buttons();poll();setInterval(poll,1500);
+</script>
+</html>

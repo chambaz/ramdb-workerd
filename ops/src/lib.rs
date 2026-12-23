@@ -1,8 +1,10 @@
 //! Ordered single-record operations with durable, replayable replies.
 //! See examples/seats.rs for a complete local application.
 
+mod feed;
 mod local;
-pub use local::View;
+pub use feed::{Feed, Report};
+pub use local::{Snapshot, View};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, oneshot};
@@ -85,10 +87,10 @@ struct Call<T: Record> {
 }
 
 /// Dropping the last handle closes admission and waits for the writer to drain.
-pub struct Table<T: Record>(Arc<Owner<T>>);
-struct Owner<T: Record> {
+pub struct Table<T: Record>(Arc<Owner<Call<T>>>);
+struct Owner<C> {
     // Drop order matters. Disconnect the queue before joining the writer.
-    tx: mpsc::Sender<Call<T>>,
+    tx: mpsc::Sender<C>,
     _writer: JoinOnDrop,
 }
 struct JoinOnDrop(Option<std::thread::JoinHandle<()>>);
@@ -114,21 +116,7 @@ impl<T: Record> Table<T> {
     }
 
     fn spawn(mut store: impl Store<T>, merge: bool) -> Self {
-        let (tx, mut queue) = mpsc::channel(256);
-        let writer = std::thread::spawn(move || {
-            while let Some(first) = queue.blocking_recv() {
-                let mut calls = vec![first];
-                while calls.len() < 32 {
-                    let Ok(next) = queue.try_recv() else { break };
-                    calls.push(next);
-                }
-                publish(&mut store, calls, merge);
-            }
-        });
-        Self(Arc::new(Owner {
-            tx,
-            _writer: JoinOnDrop(Some(writer)),
-        }))
+        Self(Owner::start(move |calls| publish(&mut store, calls, merge)))
     }
 
     pub async fn submit(
@@ -153,24 +141,74 @@ impl<T: Record> Table<T> {
         {
             return Err(Error::Invalid);
         }
+        self.0.request(|respond| Call { commands, respond }).await
+    }
+}
+
+impl<C: Send + 'static> Owner<C> {
+    fn start(mut publish: impl FnMut(Vec<C>) + Send + 'static) -> Arc<Self> {
+        let (tx, mut queue) = mpsc::channel(256);
+        let writer = std::thread::spawn(move || {
+            while let Some(first) = queue.blocking_recv() {
+                let mut calls = vec![first];
+                while calls.len() < 32 {
+                    let Ok(next) = queue.try_recv() else { break };
+                    calls.push(next);
+                }
+                publish(calls);
+            }
+        });
+        Arc::new(Owner {
+            tx,
+            _writer: JoinOnDrop(Some(writer)),
+        })
+    }
+
+    async fn request<R>(&self, build: impl FnOnce(oneshot::Sender<R>) -> C) -> Result<R, Error> {
         let (respond, rx) = oneshot::channel();
-        self.0
-            .tx
-            .try_send(Call { commands, respond })
-            .map_err(|e| match e {
-                mpsc::error::TrySendError::Full(_) => Error::Busy,
-                mpsc::error::TrySendError::Closed(_) => Error::Closed,
-            })?;
+        self.tx.try_send(build(respond)).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Busy,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
         match rx.await {
             Ok(replies) => Ok(replies),
             Err(_) => {
                 // Unwinding drops the reply sender before the queue. Do not
                 // report Closed while another client could still use the view.
-                self.0.tx.closed().await;
+                self.tx.closed().await;
                 Err(Error::Closed)
             }
         }
     }
+}
+
+type Drafts<T> = BTreeMap<u32, (T, bool)>;
+
+fn apply<T: Record>(
+    store: &impl Store<T>,
+    drafts: &mut Drafts<T>,
+    key: u32,
+    op: &T::Op,
+) -> T::Reply {
+    let state = drafts
+        .entry(key)
+        .or_insert_with(|| (store.load(key), false));
+    match state.0.apply(op) {
+        Change::Keep(reply) => reply,
+        Change::Set(next, reply) => {
+            *state = (next, true);
+            reply
+        }
+    }
+}
+
+fn commit<T: Record>(store: &mut impl Store<T>, drafts: Drafts<T>, changed: bool) {
+    for (key, (value, dirty)) in drafts {
+        if dirty {
+            store.save(key, &value);
+        }
+    }
+    store.commit(changed);
 }
 
 fn publish<T: Record>(store: &mut impl Store<T>, calls: Vec<Call<T>>, merge: bool) {
@@ -190,16 +228,7 @@ fn publish<T: Record>(store: &mut impl Store<T>, calls: Vec<Call<T>>, merge: boo
                 });
                 continue;
             }
-            let state = drafts
-                .entry(cmd.key)
-                .or_insert_with(|| (store.load(cmd.key), false));
-            let reply = match state.0.apply(&cmd.op) {
-                Change::Keep(reply) => reply,
-                Change::Set(next, reply) => {
-                    *state = (next, true);
-                    reply
-                }
-            };
+            let reply = apply(store, &mut drafts, cmd.key, &cmd.op);
             store.record(&cmd, &reply);
             changed = true;
             replies.push(Receipt::Reply(reply));
@@ -212,12 +241,7 @@ fn publish<T: Record>(store: &mut impl Store<T>, calls: Vec<Call<T>>, merge: boo
         }
         responses.push((respond, replies));
     }
-    for (key, (value, dirty)) in drafts {
-        if dirty {
-            store.save(key, &value);
-        }
-    }
-    store.commit(changed);
+    commit(store, drafts, changed);
     for (respond, replies) in responses {
         let _ = respond.send(replies);
     }

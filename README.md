@@ -7,6 +7,8 @@ recovery, use an [S3-compatible bucket](docs/bucket.md) with consistent
 reads and conditional writes. You choose where to run the Worker and
 where to store the data.
 
+For a Rust app without a Worker, try [live league standings](league/README.md).
+
 The live records must fit in memory. Your handler updates one record per
 call. The SDK orders updates to the same record within a Worker instance.
 Updates to different records can **share one durable commit**. The
@@ -44,37 +46,6 @@ const count = await counters.update("blue", draft => ++draft.count);
 can run twice if there's a version conflict. Keep the callback synchronous
 and only change the draft.
 
-## Try the same inventory app with and without a Worker
-
-[Live inventory](inventory/README.md) compares up to 1,024 offers in
-one request, then lets 32 buyers compete for 16 units. Each buyer sends
-a reservation and an order ID. If the reply gets lost, the same order
-gets the same answer after a restart.
-
-You can [write the reservation rule in Rust](inventory/src/model.rs).
-The [typed operations prototype](ops/README.md) runs the rules in order,
-combines writes to the same item and saves each buyer's result. Run it
-directly with Rust or call it from stock workerd. This experiment uses
-local disk and a separate API. For bucket recovery use the binding above.
-
-```sh
-cd inventory
-python3 run.py native
-```
-
-In [two local runs](inventory/TYPED.md) with two million offers, native
-Rust with RamDB averaged 127,991 requests/s on mixed traffic. The same
-Rust server with SQLite handled 8,418. Calling the RamDB server through
-stock workerd brought throughput down to 9,947 requests/s. The typed API
-kept mixed throughput close to the original. Native RamDB handled 4.3%
-fewer commands/s in large batches. We used inventory's binary records
-and local commits without bucket publication. The default JSON store
-wasn't benchmarked.
-
-Use Python 3.11+, Rust 1.96+, pkg-config and SQLite development headers.
-For the Worker comparison, install the root npm dependencies first and
-run `python3 run.py worker` or `python3 run.py stock` instead.
-
 ## Run the counter
 
 Use macOS or Linux with Node 22+, npm, Rust 1.96+ and a native build
@@ -111,6 +82,56 @@ your machine and leaves your local counters alone.
 - A new process recovers the counters from the bucket. The previous process
   is still running but refuses a read with HTTP 503. The ownership loss
   message is expected.
+
+## Try the native Rust API
+
+[Matchday](league/README.md) updates two teams and the scorekeeper’s
+match number in one commit. Readers get the entire league table at
+one point in time. A scorekeeper who loses a reply can resend the
+same result without awarding points twice.
+
+From the repository root, run this with Rust 1.96+ on macOS or Linux.
+
+```sh
+cd league
+cargo run --release --locked
+```
+
+Open [localhost](http://127.0.0.1:8787), post a score and replay it.
+This example uses [typed operations](ops/README.md) and local disk.
+It runs without Node, workerd or a bucket. For a Worker that can
+recover on another machine, start with the counter above.
+
+## Try the same inventory app with and without a Worker
+
+[Live inventory](inventory/README.md) compares up to 1,024 offers in
+one request, then lets 32 buyers compete for 16 units. Each buyer sends
+a reservation and an order ID. If the reply gets lost, the same order
+gets the same answer after a restart.
+
+You can [write the reservation rule in Rust](inventory/src/model.rs).
+The [typed operations prototype](ops/README.md) runs the rules in order,
+combines writes to the same item and saves each buyer's result. Run it
+directly with Rust or call it from stock workerd. This experiment uses
+local disk and a separate API. For bucket recovery use the binding above.
+
+```sh
+cd inventory
+python3 run.py native
+```
+
+In [two local runs](inventory/TYPED.md) with two million offers, native
+Rust with RamDB averaged 127,991 requests/s on mixed traffic. The same
+Rust server with SQLite handled 8,418. Calling the RamDB server through
+stock workerd brought throughput down to 9,947 requests/s. The typed API
+kept mixed throughput close to the original. Native RamDB handled 4.3%
+fewer commands/s in large batches. We used inventory's binary records
+and local commits without bucket publication. For default JSON storage,
+see the [Matchday measurements](league/README.md#measurements).
+
+Use Python 3.11+, Rust 1.96+, pkg-config and SQLite development headers.
+For the Worker comparison, install the root npm dependencies first and
+run `python3 run.py worker` or `python3 run.py stock` instead.
 
 ## Add storage to an existing Worker
 

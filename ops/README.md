@@ -43,7 +43,16 @@ let booked = view.get(7)?.0;
 
 The reply describes that order. The read sees the latest committed
 state, which can include later orders. A new key starts at
-`Seats::default()`. Each read stands alone.
+`Seats::default()`. Separate reads can straddle a commit. Use one snapshot when
+the values must agree.
+
+```rust
+let snapshot = view.snapshot()?;
+let pair = (snapshot.get(7), snapshot.get(8));
+```
+
+Drop the snapshot as soon as you have the values. It pins the old
+versions needed to answer later reads at that commit.
 
 For a Rust app, use this local path dependency with Serde derive and
 an async executor. This prototype isn't published on crates.io.
@@ -88,7 +97,7 @@ roll back another command. Intermediate states stay private.
   record itself. An oversized item stops the writer. Use bounded types
   for client-controlled fields and allow for JSON escaping.
 
-This is a single local owner. There is no receipt expiry, snapshot
+With string IDs, the local owner keeps every receipt. There is no snapshot
 schedule, replication or automatic failover. Receipts and WAL grow
 with use. Receipts stay in RAM. The queue bounds the call count, not
 the total bytes. Budget memory for up to 8,192 commands in one commit
@@ -98,3 +107,54 @@ For a custom layout, implement [Store](src/lib.rs) and use
 `Table::start`. [Live inventory](../inventory/README.md) does this
 to preserve eight-byte offers, old receipts, snapshot quotes and the
 SQLite comparison. It exercises the same writer as the seats example.
+
+## Bound receipts for ordered producers
+
+[Live league standings](../league/README.md) uses `Feed` when a fixed
+set of scorekeepers can number their reports. It uses the same local
+JSON records, queue and group commit as `Table`. Here one ID covers
+an entire ordered list of edits.
+
+```rust
+let feed = Feed::<Seats>::open(directory, 8, 32)?;
+let report = feed.append(0, 1, vec![(7, Op::Book), (8, Op::Book)]).await?;
+let Report::Reply(replies) = report else {
+    return Err("check the producer and sequence before continuing".into());
+};
+assert_eq!(replies, [Reply::Booked, Reply::Booked]);
+let snapshot = feed.snapshot()?;
+assert_eq!(snapshot.latest(0), Some(1));
+```
+
+Use a fresh directory for this example. That opens eight producers numbered 0 through 7, with 32 receipts
+each. Start each sequence at 1. Give each producer a single authority
+and persist its sequence and payload across retries. Different producers
+can work concurrently. The store checks the entire report before
+applying any edit. Decisions within a new report remain independent.
+One `Keep` doesn't cancel another edit.
+
+| Input | Result |
+| --- | --- |
+| Next number | Save the report, decisions and sequence with the new state |
+| Same retained number and identical edits | Return the original ordered replies |
+| Same retained number with different edits | `Conflict` |
+| Number outside retained history | `Expired` even if the payload differs |
+| Skipped number | `Gap` with the next expected number |
+
+Keep the feed open outside the request deadline. A timeout leaves the
+outcome unknown. Submit the same producer, sequence and ordered edits
+again. Dropping the last handle waits for the writer to drain.
+
+Only a new report changes state. A producer keeps its own last sequence
+and reuses its receipt slots. An old retry can never run again. After
+expiry the original decisions are gone, so don't give an uncertain
+report a fresh number. A busy producer can't evict a quiet one's history.
+
+Use a dedicated directory. Keep the producer count, mapping, retention
+and JSON schema stable. The store checks the two numeric limits on
+reopen. Don't downgrade to a version without feed support. Up to 256
+edits fit one report, subject to a **combined** JSON size limit of
+65,503 bytes for the sequence, all edits and replies.
+Each producer adds at most one cursor and the configured number of
+receipt keys. This bounds live receipt records only. State keys,
+WAL bytes and versions pinned by snapshots still need a separate budget.

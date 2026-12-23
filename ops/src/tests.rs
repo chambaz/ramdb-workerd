@@ -305,3 +305,106 @@ async fn full_queue_rejects_work_without_exposing_or_cancelling_pending_calls() 
     drop((table, view));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn feed_window_replays_the_whole_report_and_refuses_old_positions() {
+    use Report::*;
+    let dir = std::env::temp_dir().join(format!("ops-feed-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let f = Feed::<Count>::open(&dir, 2, 2).unwrap();
+    let one = vec![(1, 1), (2, 1)];
+    assert_eq!(f.append(2, 1, one.clone()).await, Err(Error::Invalid));
+    assert_eq!(f.append(0, 0, one.clone()).await, Err(Error::Invalid));
+    assert_eq!(f.append(0, 2, one.clone()).await, Ok(Gap { next: 1 }));
+    let initial = f.snapshot().unwrap();
+    assert_eq!(
+        f.append(0, 1, one.clone()).await,
+        Ok(Reply(vec![Some(1); 2]))
+    );
+    let first = f.snapshot().unwrap();
+    assert_eq!(f.append(0, 1, vec![(1, 1), (2, 2)]).await, Ok(Conflict));
+    assert_eq!(f.append(0, 2, vec![(1, -10)]).await, Ok(Reply(vec![None])));
+    assert_eq!(
+        f.append(1, 1, one.clone()).await,
+        Ok(Reply(vec![Some(2); 2]))
+    );
+    assert_eq!(
+        f.append(0, 1, one.clone()).await,
+        Ok(Reply(vec![Some(1); 2]))
+    );
+    for n in 3..=20 {
+        assert_eq!(
+            f.append(0, n, one.clone()).await,
+            Ok(Reply(vec![Some(n as u32); 2]))
+        );
+    }
+    assert_eq!(initial.latest(0), Some(0));
+    assert_eq!(initial.get(1), Count(0));
+    assert_eq!(first.latest(0), Some(1));
+    assert_eq!(first.latest(1), Some(0));
+    assert_eq!(first.latest(2), None);
+    assert_eq!((first.get(1), first.get(2)), (Count(1), Count(1)));
+    drop((initial, first, f));
+    assert!(Table::<Count>::open(&dir).is_err());
+    assert!(Feed::<Count>::open(&dir, 2, 3).is_err());
+    assert!(Feed::<Count>::open(&dir, 1, 2).is_err());
+    let f = Feed::<Count>::open(&dir, 2, 2).unwrap();
+    assert_eq!(f.append(0, 18, one.clone()).await, Ok(Expired));
+    assert_eq!(
+        f.append(0, 19, one.clone()).await,
+        Ok(Reply(vec![Some(19); 2]))
+    );
+    assert_eq!(
+        f.append(1, 1, one.clone()).await,
+        Ok(Reply(vec![Some(2); 2]))
+    );
+    assert_eq!(f.append(0, u64::MAX, one).await, Ok(Gap { next: 21 }));
+    let v = f.snapshot().unwrap();
+    assert_eq!(v.latest(0), Some(20));
+    assert_eq!((v.get(1), v.get(2)), (Count(20), Count(20)));
+    drop((v, f));
+    let db = ramdb::Database::open(&dir, ramdb::Config::default()).unwrap();
+    // Format, two records, two cursors, two hot receipts and one quiet receipt.
+    assert_eq!(db.stats().items, 8);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn plain_snapshots_and_feed_mode_cannot_be_confused() {
+    let dir = std::env::temp_dir().join(format!("ops-plain-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    assert!(Feed::<Count>::open(&dir, 0, 1).is_err());
+    assert!(Feed::<Count>::open(&dir, 1, 0).is_err());
+    let (t, v) = Table::<Count>::open(&dir).unwrap();
+    let old = v.snapshot().unwrap();
+    assert!(
+        t.batch(vec![Command::new("a", 1, 1), Command::new("b", 2, 1)])
+            .await
+            .is_ok()
+    );
+    assert_eq!((old.get(1), old.get(2)), (Count(0), Count(0)));
+    assert_eq!(v.snapshot().unwrap().get(2), Count(1));
+    drop((old, t, v));
+    assert!(Feed::<Count>::open(&dir, 1, 2).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshot_hides_pending_puts_and_survives_publication() {
+    let dir = std::env::temp_dir().join(format!("ops-publish-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut store = local::Local(ramdb::Database::open(&dir, ramdb::Config::default()).unwrap());
+    let reader = store.0.reader();
+    store.save(1, &Count(20));
+    store.save(2, &Count(30));
+    assert_eq!(Store::<Count>::load(&store, 1), Count(20));
+    let pinned = Snapshot::<Count>::new(&reader, None);
+    assert_eq!((pinned.get(1), pinned.get(2)), (Count(0), Count(0)));
+    Store::<Count>::commit(&mut store, true);
+    let fresh = Snapshot::<Count>::new(&reader, None);
+    assert_eq!((fresh.get(1), fresh.get(2)), (Count(20), Count(30)));
+    assert_eq!((pinned.get(1), pinned.get(2)), (Count(0), Count(0)));
+    drop((pinned, fresh, reader, store));
+    std::fs::remove_dir_all(dir).unwrap();
+}
