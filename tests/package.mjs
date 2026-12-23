@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { available } from "../tools/hosts.mjs";
 import { bucket } from "../demo/bucket.mjs";
 
-const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.6.tgz");
+const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.7.tgz");
 const root = mkdtempSync("/tmp/package check-");
 const cli = join(root, "node_modules/.bin/ramdb-workerd");
 const entry = "src/main.ts";
@@ -33,6 +33,7 @@ async function serve(...args) {
   const done = once(child, "close");
   const base = "http://127.0.0.1:" + port;
   const host = {
+    base,
     get(path = "/value", method = "GET") {
       return fetch(base + path, { method });
     },
@@ -86,6 +87,8 @@ try {
     };`,
   );
   write("src/html.d.ts", 'declare module "*.html" {const page:string;export default page;}');
+  copyFileSync("demo/typed.ts", join(root, "typed.ts"));
+  copyFileSync("tests/typed-types.ts", join(root, "typed-types.ts"));
   execFileSync("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "./preview.tgz"], {
     cwd: root,
   });
@@ -105,6 +108,8 @@ try {
       "es2022,webworker",
       entry,
       "src/html.d.ts",
+      "typed.ts",
+      "typed-types.ts",
     ],
     { cwd: root, stdio: "inherit" },
   );
@@ -123,6 +128,34 @@ try {
   const restart = await serve("dev", entry);
   assert.equal(await (await restart.get()).json(), 12);
   await restart.stop();
+  await assert.rejects(command("dev", "--typed"), /Usage/);
+  const typed = () => serve("dev", "--typed", "typed.ts");
+  const post = async (host, path, id) => {
+    const result = await fetch(host.base + path, {
+      method: "POST",
+      headers: { "Idempotency-Key": id },
+    });
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  const race = (host) =>
+    Promise.all(Array.from({ length: 32 }, (_, i) => post(host, "/buy", `order-${i}`)));
+  const shop = await typed();
+  const seed = await Promise.all(Array.from({ length: 8 }, () => post(shop, "/restock", "seed")));
+  for (const reply of seed) assert.deepEqual(reply, { status: "applied", value: 1 });
+  const results = await race(shop);
+  assert.equal(results.filter((r) => r.status === "applied" && r.value === 0).length, 1);
+  assert.equal(results.filter((r) => r.reason === "below_min").length, 31);
+  assert.deepEqual(await post(shop, "/buy", "seed"), { status: "conflict" });
+  await post(shop, "/restock", "again");
+  await shop.stop();
+  const reopened = await typed();
+  assert.deepEqual(await race(reopened), results);
+  assert.deepEqual(await (await reopened.get()).json(), { stock: 1, price: 0, purchasers: [] });
+  await reopened.stop();
+  console.log(
+    "PASS typed Worker: concurrent setup, last unit, conflict, restock and restart replay",
+  );
   for (const path of ["dist/app.bin", "dist/objectd", "workerd.capnp"])
     assert.equal(readFileSync(join(root, path), "utf8"), "unrelated");
   console.log(
@@ -130,6 +163,9 @@ try {
   );
 
   const initial = await command("init", "local");
+  await assert.rejects(command("build", "typed.ts"), /ramdb-workerd\/typed/);
+  await assert.rejects(command("start", initial, "typed.ts"), /ramdb-workerd\/typed/);
+  assert.equal(await status(), initial);
   assert.match(initial, /^0:[1-9]\d*$/);
   await assert.rejects(command("init", "empty"));
   await assert.rejects(command("start", "0", entry), /EPOCH:LSN/);

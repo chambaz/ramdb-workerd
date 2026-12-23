@@ -15,13 +15,77 @@ The combined preview includes macOS on Apple silicon and Linux x64
 with glibc 2.38+ and libgcc_s.so.1. A local build includes only its host
 by default. Both processes need a writable /tmp that allows execution.
 
+## Try a local typed store
+
+For a standalone Worker, copy `demo/typed.ts` from the repository to
+`worker.ts` in your application. Install the preview tarball as below.
+
+```sh
+npx ramdb-workerd dev --typed worker.ts
+```
+
+In a second terminal:
+
+```sh
+curl -X POST -H 'Idempotency-Key: seed' localhost:8787/restock
+curl -X POST -H 'Idempotency-Key: order-1' localhost:8787/buy
+curl -X POST -H 'Idempotency-Key: order-2' localhost:8787/buy
+```
+
+On a fresh store, the first buyer gets the last unit. The second gets
+`below_min`. Restart and repeat the commands to replay all three decisions.
+Use a new ID for a new attempt. The demo accepts orders from anyone on loopback.
+
+```ts
+import { counter, defineStore, integer, set } from "ramdb-workerd/typed";
+
+const inventory = defineStore({
+  stock: counter({ min: 0 }),
+  price: integer(),
+  purchasers: set(),
+});
+
+// Inside fetch, bind the current request's STORE.
+const db = inventory.bind(env.STORE);
+await db.assign(7, { price: 199 }, { id: "price-7" });
+await db.increment(7, { stock: 3 }, { id: "shipment-1" });
+const sale = await db.decrement(7, { stock: 1 }, { id: "sale-1" });
+const item = await db.read(7);
+```
+
+Each write is independent. Send a change to one field, not a replacement
+row. `read` returns committed state. Missing fields start at zero or `[]`.
+
+- `increment` and `decrement` take positive safe integers. Optional inclusive
+  `min` and `max` must include zero. The default range is all JS safe integers.
+  `assign` replaces an integer with another safe integer.
+- `add` and `remove` take a string, e.g. `{ purchasers: "ana" }`. Sets hold
+  up to 64 distinct members, each 1–48 UTF-8 bytes without control characters.
+  Reads return members in UTF-8 byte order.
+- An `applied` result has `value` for numbers or `changed` for sets.
+  `rejected` has a reason: `below_min`, `above_max`, or `set_full`.
+  Same ID and input replay the original result, even after a restock.
+  A different operation or key with that ID returns `conflict`.
+- Use IDs unique across the store (1–64 ASCII letters, digits, `_`, `-`).
+  Records **and receipts** must fit in RAM. Receipts do not expire.
+  `StoreError.code` is `invalid`, `schema_mismatch`, or `busy` before
+  admission. A failed read can report `unavailable`. For `outcome_unknown`
+  recover the store and retry the exact write with the same ID.
+
+The first valid request pins one schema in `.ramdb/typed/`. Use 1–8 fields
+with ASCII names starting with a letter, followed by letters, digits or `_`
+(32 characters total). Keys are integers from 0 through 4294967294.
+Keep the schema stable across restarts. Use a fresh project directory for
+a different schema. Typed mode requires an explicit entry file and local
+disk. The Wrangler, build and bucket instructions below use `objects()`.
+
 ## Try it in an existing project
 
 From your project root install the supplied tarball. Keep it with your
 project if you need to reinstall from the lockfile.
 
 ```sh
-npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.6.tgz
+npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.7.tgz
 ```
 
 Keep your existing routes. Import `objects` and add a branch to your fetch
