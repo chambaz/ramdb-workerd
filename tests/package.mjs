@@ -151,8 +151,10 @@ try {
   assert.equal(results.filter((r) => r.reason === "below_min").length, 31);
   assert.deepEqual(await post(shop, "/buy", "seed"), { status: "conflict" });
   await post(shop, "/restock", "again");
-  await shop.stop();
   const reopened = await typed();
+  assert.equal((await reopened.get()).status, 503, "second owner must not read a locked store");
+  await shop.stop();
+  // A failed first open must not leave the second server permanently unavailable.
   assert.deepEqual(await race(reopened), results);
   assert.deepEqual(await (await reopened.get()).json(), { stock: 1, price: 0, purchasers: [] });
   const stocks = async (host) => (await host.get("/basket")).json();

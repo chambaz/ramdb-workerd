@@ -4,6 +4,28 @@ use ramdb_ops::{Attempt, Change, Command, Record};
 use serde_json::from_value;
 
 #[test]
+fn wire_requests_require_objects_at_every_level() {
+    let schema = json!({"stock":{"kind":"counter"}});
+    let op = json!({"kind":"increment","field":"stock","by":1});
+    let positional = json!(["increment", "stock", 1]);
+    assert!(from_value::<Object<Read>>(json!([schema, 1])).is_err());
+    assert!(from_value::<Object<Submit>>(json!([schema, "id", 1, op])).is_err());
+    assert!(
+        from_value::<Object<Read>>(json!({"schema":{"stock":["counter",0,10]},"key":1})).is_err()
+    );
+    assert!(
+        from_value::<Object<Submit>>(json!({"schema":schema,"id":"id","key":1,"op":positional}))
+            .is_err()
+    );
+    assert!(
+        from_value::<Object<Transaction>>(json!({
+            "schema":schema,"id":"id","edits":[{"key":1,"op":positional}]
+        }))
+        .is_err()
+    );
+}
+
+#[test]
 fn invalid_input_cannot_pin_a_schema_or_consume_an_id() {
     let dir = tempfile::tempdir().unwrap();
     let owner = Arc::new(Owner {
@@ -159,7 +181,7 @@ fn guarded_baskets_validate_the_whole_request_and_replay_the_whole_decision() {
         ] {
             assert!(matches!(request("a", changed).await, Err(Error::Conflict)));
         }
-        let store = owner.store.get().unwrap().as_ref().unwrap();
+        let store = owner.store.get().unwrap();
         let before = store.view.snapshot().unwrap();
         let basket = json!([price, increment, reserve(199), add, add, reserve(199)]);
         let applied = decode(request("b", basket).await.unwrap()).await;

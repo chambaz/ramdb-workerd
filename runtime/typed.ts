@@ -19,8 +19,14 @@ type Action = "increment" | "decrement" | "assign" | "add" | "remove";
 type Kind<A> = A extends "assign" ? "integer" : A extends "add" | "remove" ? "set" : "counter";
 type Reason = "below_min" | "above_max" | "set_full" | "condition_failed";
 type Reply<A> = A extends "add" | "remove" ? { changed: boolean } : { value: number };
+// Check each options variant: keyof a union only includes shared properties.
+type GuardFailure<O> = O extends unknown
+  ? "where" extends keyof O
+    ? "condition_failed"
+    : never
+  : never;
 type Rejection<A, O> = A extends "decrement"
-  ? "below_min" | ("where" extends keyof O ? "condition_failed" : never)
+  ? "below_min" | GuardFailure<O>
   : A extends "increment"
     ? "above_max"
     : A extends "add"

@@ -62,10 +62,16 @@ test("invalid conditions and foreign or incomplete baskets fail before I/O", asy
   ]) {
     await assert.rejects(db.transaction("order", edits), { code: "invalid" });
   }
-  for (const where of [null, {}, { stock: 1 }, { price: 1.1 }, { price: 1, x: 2 }]) {
+  for (const where of [undefined, null, {}, { stock: 1 }, { price: 1.1 }, { price: 1, x: 2 }]) {
     assert.throws(() => db.edit.decrement(1, { stock: 1 }, { where }), { code: "invalid" });
     await assert.rejects(db.decrement(1, { stock: 1 }, { ...opts, where }), { code: "invalid" });
   }
+  await assert.rejects(db.increment(1, { stock: 1 }, { ...opts, where: undefined }), {
+    code: "invalid",
+  });
+  await assert.rejects(db.decrement(1, { stock: 1 }, { ...opts, wher: { price: 1 } }), {
+    code: "invalid",
+  });
 });
 
 test("an incomplete or impossible decision cannot confirm a basket", async () => {

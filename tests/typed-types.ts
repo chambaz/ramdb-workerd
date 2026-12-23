@@ -40,6 +40,12 @@ const plain = await db.decrement(1, { stock: 1 }, opts);
 if (plain.status === "rejected") {
   const reason: "below_min" = plain.reason;
 }
+declare const maybeGuarded: { id: string } | { id: string; where: { price: number } };
+const conditional = await db.decrement(1, { stock: 1 }, maybeGuarded);
+if (conditional.status === "rejected") {
+  const reason: "below_min" | "condition_failed" = conditional.reason;
+  if (reason === "condition_failed") console.log("Price changed");
+}
 const basket = await db.transaction("123", [
   edit.decrement(1, { stock: 1 }, { where: { price: 199 } }),
   edit.add(1, { purchasers: "ana" }),

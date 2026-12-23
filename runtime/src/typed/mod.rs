@@ -21,6 +21,8 @@ const METADATA: u32 = u32::MAX;
 
 // Serde also accepts positional arrays for structs. Wire fields must be named:
 // a malformed line or condition must never turn into a durable decision.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(transparent)]
 struct Object<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
@@ -82,7 +84,7 @@ struct Store {
 
 struct Owner {
     path: PathBuf,
-    store: OnceCell<Result<Store, Error>>,
+    store: OnceCell<Store>,
 }
 
 impl Owner {
@@ -107,24 +109,26 @@ impl Owner {
             return Err(Error::Invalid);
         }
         if self.store.get().is_none() {
-            // Only one blocking open. The task outlives a disconnected first client.
+            // A disconnected client cannot cancel the open. Cache only a successful
+            // open so a later request can recover after a directory lock is released.
             let owner = self.clone();
             let seed = schema.clone();
             tokio::spawn(async move {
                 owner
                     .store
-                    .get_or_init(|| async {
+                    .get_or_try_init(|| async {
                         let db = owner.clone();
                         tokio::task::spawn_blocking(move || db.open(seed))
                             .await
                             .unwrap_or(Err(Error::Stopped))
                     })
-                    .await;
+                    .await
+                    .map(|_| ())
             })
             .await
-            .map_err(|_| Error::Stopped)?;
+            .map_err(|_| Error::Stopped)??;
         }
-        let store = self.store.get().unwrap().as_ref().map_err(|e| *e)?;
+        let store = self.store.get().ok_or(Error::Stopped)?;
         if store.schema != schema {
             return Err(Error::Mismatch);
         }
@@ -145,7 +149,7 @@ struct Submit {
     schema: Schema,
     id: String,
     key: u32,
-    op: Edit,
+    op: Object<Edit>,
 }
 
 const MAX_EDITS: usize = 64;
@@ -162,7 +166,7 @@ struct Transaction {
 #[serde(deny_unknown_fields)]
 struct Line {
     key: u32,
-    op: Edit,
+    op: Object<Edit>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -174,9 +178,9 @@ fn valid_id(id: &str) -> bool {
 
 async fn read(
     State(owner): State<Arc<Owner>>,
-    body: Result<Json<Read>, JsonRejection>,
+    body: Result<Json<Object<Read>>, JsonRejection>,
 ) -> Result<Response, Error> {
-    let Json(Read { schema, key }) = body.map_err(|_| Error::Invalid)?;
+    let Json(Object(Read { schema, key })) = body.map_err(|_| Error::Invalid)?;
     if key == METADATA {
         return Err(Error::Invalid);
     }
@@ -186,14 +190,14 @@ async fn read(
 
 async fn submit(
     State(owner): State<Arc<Owner>>,
-    body: Result<Json<Submit>, JsonRejection>,
+    body: Result<Json<Object<Submit>>, JsonRejection>,
 ) -> Result<Response, Error> {
-    let Json(Submit {
+    let Json(Object(Submit {
         schema,
         id,
         key,
-        op,
-    }) = body.map_err(|_| Error::Invalid)?;
+        op: Object(op),
+    })) = body.map_err(|_| Error::Invalid)?;
     if key == METADATA || !valid_id(&id) {
         return Err(Error::Invalid);
     }
@@ -220,7 +224,11 @@ async fn transaction(
     }
     // Validate even the suffix after a possible rejection before pinning a schema or ID.
     let mut resolved = Vec::with_capacity(edits.len());
-    for Object(Line { key, op }) in edits {
+    for Object(Line {
+        key,
+        op: Object(op),
+    }) in edits
+    {
         if key == METADATA {
             return Err(Error::Invalid);
         }

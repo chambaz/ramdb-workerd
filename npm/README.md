@@ -72,7 +72,9 @@ row. `read` returns committed state. Missing fields start at zero or `[]`.
   admission. A failed read can report `unavailable`. For `outcome_unknown`
   recover the store and retry the exact write with the same ID.
 
-The first valid request pins one schema in `.ramdb/typed/`. Use 1–8 fields
+The first valid request opens `.ramdb/typed/` and pins one schema. If another
+process holds the directory lock, stop that process and retry the same request.
+The server retries the open on the next valid request. Use 1–8 fields
 with ASCII names starting with a letter, followed by letters, digits or `_`
 (32 characters total). Keys are integers from 0 through 4294967294.
 Keep the schema stable across restarts. Use a fresh project directory for
@@ -98,6 +100,8 @@ The writer checks `where` before subtracting. A different price returns
 `condition_failed`. A guard compares one integer on the same record.
 For a single purchase, use `db.decrement(17, { stock: 3 }, { id, where: { price: 199 } })`.
 This starts a write immediately. Do not put an immediate write in a basket.
+For an unconditional purchase, omit `where`. An explicit `where: undefined`
+or `where: null` is invalid so a missing quote cannot disable the price check.
 
 The writer evaluates edits in order. A repeated key sees the previous edits.
 On success, `sale.replies` contains a `value` or `changed` for each step.

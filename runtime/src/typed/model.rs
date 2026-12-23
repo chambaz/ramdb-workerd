@@ -1,3 +1,4 @@
+use super::Object;
 use ramdb_ops::{Change, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -5,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX: i64 = (1 << 53) - 1;
 const SET_SIZE: usize = 64;
 
-pub(super) type Schema = BTreeMap<String, Field>;
+pub(super) type Schema = BTreeMap<String, Object<Field>>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -29,7 +30,7 @@ fn maximum() -> i64 {
 
 pub(super) fn valid(schema: &Schema) -> bool {
     (1..=8).contains(&schema.len())
-        && schema.iter().all(|(name, field)| {
+        && schema.iter().all(|(name, Object(field))| {
             (1..=32).contains(&name.len())
                 && name.as_bytes()[0].is_ascii_alphabetic()
                 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -78,7 +79,7 @@ pub(super) struct Guard {
 
 // Only omission means unconditional. An explicit null is a malformed guard.
 fn guard<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Guard>, D::Error> {
-    super::Object::<Guard>::deserialize(d).map(|g| Some(g.0))
+    Object::<Guard>::deserialize(d).map(|g| Some(g.0))
 }
 
 // Only validated operations reach the writer. Bounds come from the store,
@@ -107,11 +108,11 @@ pub(super) enum Op {
 impl Edit {
     pub(super) fn resolve(self, schema: &Schema) -> Option<Op> {
         let delta = |field: String, by: i64, condition: Option<Guard>| {
-            let Field::Counter { min, max } = *schema.get(&field)? else {
+            let Field::Counter { min, max } = schema.get(&field)?.0 else {
                 return None;
             };
             if let Some(guard) = &condition {
-                let Field::Integer {} = schema.get(&guard.field)? else {
+                let Field::Integer {} = schema.get(&guard.field)?.0 else {
                     return None;
                 };
                 if !(-MAX..=MAX).contains(&guard.equals) {
@@ -136,7 +137,7 @@ impl Edit {
             } if (1..=MAX).contains(&by) => delta(field, -by, condition),
             Self::Increment { .. } | Self::Decrement { .. } => None,
             Self::Assign { field, value } => {
-                let Field::Integer {} = schema.get(&field)? else {
+                let Field::Integer {} = schema.get(&field)?.0 else {
                     return None;
                 };
                 (-MAX..=MAX)
@@ -144,7 +145,7 @@ impl Edit {
                     .then_some(Op::Assign { field, value })
             }
             Self::Add { field, value } | Self::Remove { field, value } => {
-                let Field::Set {} = schema.get(&field)? else {
+                let Field::Set {} = schema.get(&field)?.0 else {
                     return None;
                 };
                 ((1..=48).contains(&value.len()) && !value.chars().any(char::is_control))
@@ -178,7 +179,7 @@ impl Row {
         let Self::Data(mut values) = self else {
             unreachable!("reserved metadata key")
         };
-        for (name, field) in schema {
+        for (name, Object(field)) in schema {
             values.entry(name.clone()).or_insert_with(|| match field {
                 Field::Set {} => Value::Members(BTreeSet::new()),
                 _ => Value::Number(0),
