@@ -1,0 +1,9 @@
+{"phase": "128", "read": {"count": 41791, "p50_us": 2877, "p99_us": 11387}, "rps": 10441.94957271649, "seconds": 4.002221971, "trial": 1, "mode": "worker-default"}
+{"phase": "1024", "read": {"count": 36235, "p50_us": 3273, "p99_us": 7403}, "rps": 9053.631106396746, "seconds": 4.002261587, "trial": 1, "mode": "worker-default"}
+{"phase": "mixed", "read": {"count": 66002, "p50_us": 2877, "p99_us": 4518}, "rps": 10309.095181054045, "seconds": 8.002448183, "write": {"count": 16496, "p50_us": 2886, "p99_us": 5054}, "trial": 1, "mode": "worker-default"}
+{"phase": "128", "read": {"count": 40233, "p50_us": 2990, "p99_us": 11563}, "rps": 10052.493509958977, "seconds": 4.002290572, "trial": 2, "mode": "worker-default"}
+{"phase": "1024", "read": {"count": 35057, "p50_us": 3391, "p99_us": 12090}, "rps": 8758.753494607292, "seconds": 4.002510177, "trial": 2, "mode": "worker-default"}
+{"phase": "mixed", "read": {"count": 63651, "p50_us": 2987, "p99_us": 4939}, "rps": 9943.157169292419, "seconds": 8.001985551, "write": {"count": 15914, "p50_us": 2999, "p99_us": 4898}, "trial": 2, "mode": "worker-default"}
+{"phase": "128", "read": {"count": 41490, "p50_us": 2897, "p99_us": 11336}, "rps": 10366.698523380479, "seconds": 4.002238505, "trial": 3, "mode": "worker-default"}
+{"phase": "1024", "read": {"count": 36273, "p50_us": 3247, "p99_us": 9527}, "rps": 9063.440000669605, "seconds": 4.002122814, "trial": 3, "mode": "worker-default"}
+{"phase": "mixed", "read": {"count": 66803, "p50_us": 2852, "p99_us": 4237}, "rps": 10434.12469825501, "seconds": 8.002204537, "write": {"count": 16693, "p50_us": 2859, "p99_us": 4548}, "trial": 3, "mode": "worker-default"}

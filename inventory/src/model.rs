@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 pub const OFFERS: u32 = 1 << 21;
 pub const MAX_STOCK: u32 = 1_000_000_000;
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Offer {
     pub sku: u32,
     pub cents: u32,
@@ -24,7 +24,7 @@ impl Offer {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Edit {
     Reserve {
         units: NonZeroU32,
@@ -114,6 +114,7 @@ impl Request {
     }
 
     // Keep the existing JSON receipts readable by both versions.
+    #[cfg(feature = "controls")]
     pub fn stored(cmd: &Command<Edit>) -> Self {
         let (op, units, cents) = match cmd.op {
             Edit::Reserve { units, cents } => (Op::Reserve, units, cents.get()),

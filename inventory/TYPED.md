@@ -1,5 +1,8 @@
 # Typed operations in live inventory
 
+This trial used a custom storage adapter. See [the default store
+comparison](STORES.md) for the same app with JSON records and automatic snapshots.
+
 The same browser can talk to either version. The original server
 queued requests, merged changes and managed replies. Now it parses
 an HTTP request and calls `table.batch(commands)`. The [shared writer](../ops/src/lib.rs)

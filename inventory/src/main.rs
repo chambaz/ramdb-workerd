@@ -1,4 +1,5 @@
 mod model;
+#[cfg(feature = "controls")]
 mod store;
 use axum::{
     Json, Router,
@@ -7,12 +8,29 @@ use axum::{
     response::Html,
     routing::{get, post},
 };
-use model::{Offer, Outcome, Request, Search};
-use ramdb_ops::{Error, Receipt, Table};
+use model::{OFFERS, Offer, Outcome, Request, Search};
+use ramdb_ops::{Error, Receipt, Table, View};
+
+#[derive(Clone)]
+enum Catalog {
+    Typed(View<Offer>),
+    #[cfg(feature = "controls")]
+    Control(store::Catalog),
+}
+
 #[derive(Clone)]
 struct App {
-    catalog: store::Catalog,
+    catalog: Catalog,
     table: Table<Offer>,
+}
+
+fn inventory(root: &std::path::Path) -> App {
+    let offers = (0..OFFERS).map(|sku| (sku, Offer::initial(sku)));
+    let (table, view) = Table::open_seeded(root.join("offers"), offers).unwrap();
+    App {
+        catalog: Catalog::Typed(view),
+        table,
+    }
 }
 
 async fn quote(
@@ -23,7 +41,21 @@ async fn quote(
     if !q.valid() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    Ok(Json(app.catalog.quote(q)))
+    let winner = match app.catalog {
+        Catalog::Typed(view) => {
+            let snapshot = view
+                .snapshot()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            q.ids
+                .into_iter()
+                .map(|sku| snapshot.get(sku))
+                .filter(|offer| offer.stock >= q.units)
+                .min_by_key(|offer| (offer.cents, offer.sku))
+        }
+        #[cfg(feature = "controls")]
+        Catalog::Control(catalog) => catalog.quote(q),
+    };
+    Ok(Json(winner))
 }
 async fn changes(
     State(app): State<App>,
@@ -65,25 +97,36 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert!(
         (4..=5).contains(&args.len()),
-        "inventory ramdb|sqlite DIRECTORY PORT [direct]"
+        "inventory default|ramdb|sqlite DIRECTORY PORT [direct]"
     );
     let fold = match args.get(4).map(String::as_str) {
         None => true,
         Some("direct") => false,
         _ => panic!("expected direct"),
     };
-    let (owner, catalog) = store::open(&args[1], args[2].as_ref());
-    let table = if fold {
-        Table::start(owner)
-    } else {
-        Table::unmerged(owner)
+    let state = match args[1].as_str() {
+        "default" if fold => inventory(args[2].as_ref()),
+        #[cfg(feature = "controls")]
+        engine @ ("ramdb" | "sqlite") => {
+            let (owner, catalog) = store::open(engine, args[2].as_ref());
+            let table = if fold {
+                Table::start(owner)
+            } else {
+                Table::unmerged(owner)
+            };
+            App {
+                catalog: Catalog::Control(catalog),
+                table,
+            }
+        }
+        _ => panic!("use default, or enable controls for ramdb, sqlite and direct"),
     };
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
         .route("/api/quote", post(quote))
         .route("/api/changes", post(changes))
         .layer(DefaultBodyLimit::max(65536))
-        .with_state(App { catalog, table });
+        .with_state(state);
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
         .enable_all()

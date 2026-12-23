@@ -117,21 +117,19 @@ local disk and a separate API. For bucket recovery use the binding above.
 
 ```sh
 cd inventory
-python3 run.py native
+python3 run.py default
 ```
 
-In [two local runs](inventory/TYPED.md) with two million offers, native
-Rust with RamDB averaged 127,991 requests/s on mixed traffic. The same
-Rust server with SQLite handled 8,418. Calling the RamDB server through
-stock workerd brought throughput down to 9,947 requests/s. The typed API
-kept mixed throughput close to the original. Native RamDB handled 4.3%
-fewer commands/s in large batches. We used inventory's binary records
-and local commits without bucket publication. For default JSON storage,
-see the [Matchday measurements](league/README.md#measurements).
+Use Python 3.11+ and Rust 1.96+. To run the same store behind stock
+workerd, install the root npm dependencies and run
+`python3 run.py worker-default` instead.
 
-Use Python 3.11+, Rust 1.96+, pkg-config and SQLite development headers.
-For the Worker comparison, install the root npm dependencies first and
-run `python3 run.py worker` or `python3 run.py stock` instead.
+In [three local trials](inventory/STORES.md) with two million offers,
+the default typed store served a median 85,659 mixed requests/s in
+native Rust. A custom adapter with eight-byte offers served 111,936.
+The same server with SQLite served 8,662. The differences were smaller
+through workerd. The default store also ran a full snapshot during the
+test, which matters for write latency.
 
 ## Add storage to an existing Worker
 

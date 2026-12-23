@@ -11,7 +11,12 @@ import time
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-MODES = ["worker", "native", "sqlite", "worker-sqlite", "stock"]
+MODES = ["default", "worker-default", "worker", "native", "sqlite", "worker-sqlite", "stock"]
+
+
+def build(modes):
+    flags = ["--no-default-features"] if set(modes) <= {"default", "worker-default"} else []
+    sp.run(["cargo", "build", "--release", "--locked", *flags], cwd=HERE, check=True)
 
 
 def free_port():
@@ -23,6 +28,8 @@ def free_port():
 @contextlib.contextmanager
 def serve(mode, root, port, direct=False):
     engine = {
+        "default": "default",
+        "worker-default": "default",
         "worker": "ramdb",
         "native": "ramdb",
         "worker-sqlite": "sqlite",
@@ -30,7 +37,9 @@ def serve(mode, root, port, direct=False):
         "stock": "stock",
     }[mode]
     data = Path(root).resolve() / engine
-    data.mkdir(parents=True, exist_ok=True)
+    # Let the typed store create and sync missing parents itself.
+    if engine != "default":
+        data.mkdir(parents=True, exist_ok=True)
     addr = f"127.0.0.1:{port}"
     children = []
     try:
@@ -40,7 +49,7 @@ def serve(mode, root, port, direct=False):
                     HERE / "target/release/live-inventory",
                     engine,
                     data,
-                    str(port if mode in ("native", "sqlite") else 0),
+                    str(port if mode in ("default", "native", "sqlite") else 0),
                     *(["direct"] if direct else []),
                 ],
                 stdout=sp.PIPE,
@@ -50,7 +59,7 @@ def serve(mode, root, port, direct=False):
             backend = owner.stdout.readline().strip()
             if not backend.startswith("http://127.0.0.1:"):
                 raise RuntimeError("owner failed to start")
-        if mode in ("stock", "worker", "worker-sqlite"):
+        if mode in ("stock", "worker", "worker-sqlite", "worker-default"):
             # With --ignore-scripts, .bin/workerd is a Node shim. Supervise
             # the native process itself so a stop or kill reaches the owner.
             arch = {"x86_64": "64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine()]
@@ -98,10 +107,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
+    if args.direct and args.mode in ("default", "worker-default", "stock"):
+        parser.error("this mode only supports folded batches")
     if args.mode != "stock":
-        sp.run(["cargo", "build", "--release", "--locked"], cwd=HERE, check=True)
-    elif args.direct:
-        parser.error("stock only supports folded batches")
+        build([args.mode])
     try:
         with serve(args.mode, args.data, args.port, args.direct) as (url, children):
             print(f"{args.mode} listening at {url}", flush=True)

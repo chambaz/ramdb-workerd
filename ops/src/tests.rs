@@ -16,6 +16,52 @@ impl Record for Count {
 }
 
 #[tokio::test]
+async fn seed_only_before_the_first_commit() {
+    let dir = std::env::temp_dir().join(format!("ops-seed-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    drop(Table::<Count>::open(&dir).unwrap());
+    let rows = [(3, Count(4)), (3, Count(5)), (u32::MAX, Count(8))];
+    let (table, view) = Table::open_seeded(&dir, rows).unwrap();
+    let snapshot = view.snapshot().unwrap();
+    assert_eq!(snapshot.lsn(), 1);
+    assert_eq!(snapshot.get(u32::MAX), Count(8));
+    assert_eq!(table.submit("a", 3, -1).await, Ok(Reply(Some(4))));
+    assert_eq!(snapshot.get(3), Count(5));
+    drop((snapshot, table, view));
+    let never = std::iter::once_with(|| panic!("reseeded after restart"));
+    let (table, view) = Table::<Count>::open_seeded(&dir, never).unwrap();
+    assert_eq!(table.submit("a", 3, -1).await, Ok(Reply(Some(4))));
+    assert_eq!(view.get(3), Ok(Count(4)));
+    drop((table, view));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_seed_does_not_publish_a_prefix() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Text(String);
+    impl Record for Text {
+        type Op = ();
+        type Reply = ();
+        fn apply(&self, _: &()) -> Change<Self, ()> {
+            Keep(())
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("ops-bad-seed-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let rows = [(1, Text("first".into())), (2, Text("x".repeat(65536)))];
+    assert!(matches!(
+        Table::open_seeded(&dir, rows),
+        Err(ramdb::Error::TooBig { .. })
+    ));
+    let (table, view) = Table::open_seeded(&dir, [(3, Text("new".into()))]).unwrap();
+    assert_eq!(view.get(1).unwrap().0, "");
+    assert_eq!(view.get(3).unwrap().0, "new");
+    drop((table, view));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn restart_with_rejections_and_conflicts() {
     let dir = std::env::temp_dir().join(format!("ops-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();

@@ -127,10 +127,26 @@ RamDB can delete older history after publication. Keep the directory
 private to the store. A local snapshot doesn't protect against losing
 the disk. See the [Matchday soak](../league/SOAK.md) for measurements.
 
+## Start with existing records
+
+[Inventory](../inventory/README.md) loads two million offers with
+different prices. Give the table an iterator of initial values.
+
+```rust
+let offers = (0..OFFERS).map(|sku| (sku, Offer::initial(sku)));
+let (table, view) = Table::open_seeded(directory, offers)?;
+```
+
+The table consumes the iterator only at LSN zero. It saves all the rows
+in one commit before returning, with no order IDs or receipts. For
+repeated keys the last value wins. An empty iterator leaves the LSN at
+zero. Use a lazy iterator so reopening skips the work. Budget for the
+entire initial commit and keep the input stable across restarts.
+Changing the iterator won't update an existing catalog.
+
 For a custom layout, implement [Store](src/lib.rs) and use
-`Table::start`. [Live inventory](../inventory/README.md) does this
-to preserve eight-byte offers, old receipts, snapshot quotes and the
-SQLite comparison. It exercises the same writer as the seats example.
+`Table::start`. The [Inventory controls](../inventory/src/store.rs)
+preserve the eight-byte offers and SQLite comparison.
 
 ## Bound receipts for ordered producers
 

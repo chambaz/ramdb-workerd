@@ -14,17 +14,19 @@ single-record callback SDK.
 
 ## Try it
 
-From the repository root, use Python 3.11+, Rust 1.96+,
-pkg-config and SQLite development headers on macOS or Linux. Use a
-recent SQLite with room for at least 1,025 SQL parameters.
+From the repository root, use Python 3.11+ and Rust 1.96+ on macOS or
+Linux. The default typed store needs no SQLite installation or Worker.
 
 ```sh
 cd inventory
-python3 run.py native
+python3 run.py default
 ```
 
-For the Worker paths, also run `npm ci --ignore-scripts` in the repository
-root with Node 22+. Omit `native` for the Worker with RamDB.
+For a Rust-only launch from `inventory/`, run
+`cargo run --release --locked --no-default-features -- default .state/default 8787`.
+For the Worker paths, run `npm ci --ignore-scripts` in the repository
+root with Node 22+. For the custom and SQLite controls, install pkg-config
+and SQLite development headers with room for at least 1,025 SQL parameters.
 
 Open [localhost](http://127.0.0.1:8787). Each new store starts with
 2,097,152 fixed-price offers and 16 units per offer.
@@ -44,8 +46,10 @@ its order ID across reloads.
 
 | Run with `python3 run.py …` | Request path |
 | --- | --- |
-| `worker` (default) | Stock workerd → Rust over a loopback service binding → RamDB |
-| `native` | Same Rust server and RamDB store, direct HTTP |
+| `default` | Rust → default typed JSON store on RamDB |
+| `worker-default` | Stock workerd → same typed store via a loopback service binding |
+| `worker` (when no mode is given) | Stock workerd → Rust → custom RamDB adapter |
+| `native` | Rust → custom RamDB adapter, direct HTTP |
 | `worker-sqlite` | Same Worker → Rust → SQLite |
 | `sqlite` | Same Rust server and SQLite store, direct HTTP |
 | `stock` | Stock workerd → one SQLite Durable Object for the catalog |
@@ -66,10 +70,23 @@ The rule returns `Keep(Outcome::Unavailable)` when there isn't enough
 stock. That saves the rejection without changing the offer. A successful
 reservation returns `Set(updated, Outcome::Applied(left))`.
 
-The [local seats example](../ops/examples/seats.rs) uses the default
-JSON storage. Inventory keeps its existing binary records, JSON receipt
-format and SQL tables through a [custom adapter](src/store.rs).
-See the [paired comparison](TYPED.md) for the cost of the change.
+The [default store](../ops/README.md#start-with-existing-records) takes
+an iterator of offers. It loads them once in a single commit. Restarting
+keeps all previous sales. Each quote reads one committed snapshot.
+
+```rust
+let offers = (0..OFFERS).map(|sku| (sku, Offer::initial(sku)));
+let (table, view) = Table::open_seeded(directory, offers)?;
+let snapshot = view.snapshot()?;
+let winner = ids.into_iter().map(|sku| snapshot.get(sku))
+    .filter(|o| o.stock >= units)
+    .min_by_key(|o| (o.cents, o.sku));
+```
+
+The [custom adapter](src/store.rs) remains available to compare
+eight-byte offers and SQLite against the [default store](STORES.md).
+Each store has its own directory. Switching modes doesn't migrate orders.
+The two HTTP frontends for a given store share data when run in turn.
 
 ## What merges
 
@@ -117,13 +134,15 @@ Neither path promises that concurrent HTTP replies arrive in order.
   command returns a conflict. Unknown outcome? Resend the original IDs.
 
 This is a trusted loopback demo. There is no authentication, receipt
-expiry, background RamDB snapshot policy or remote recovery. Prices
-stay fixed. Receipts and the WAL can grow without bound.
+expiry or remote recovery. Prices stay fixed. Both RamDB stores keep
+all receipts in memory. The default store schedules disk snapshots to retire
+covered WAL. The custom RamDB adapter retains all WAL.
 
 ## Original hog1 comparison
 
 These measurements used [the original inventory implementation](https://github.com/vmunix/ramdb-workerd/tree/ec8fdbaa10ac9e9320fc5c76cc46da18d186c85b/inventory).
-See [typed operations](TYPED.md) for the new results.
+See [typed operations](TYPED.md) for the writer comparison and
+[three stores](STORES.md) for the default JSON path.
 
 RamDB's largest advantage came when quotes and reservations ran
 together. In native Rust it served 15.46 times the mixed traffic

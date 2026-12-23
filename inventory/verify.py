@@ -4,13 +4,12 @@ import concurrent.futures as futures
 import http.client as client
 import json
 import socket
-import subprocess
 import sys
 import tempfile
 import urllib.request as http
 import urllib.error
 
-from run import HERE, MODES, free_port, serve
+from run import MODES, build, free_port, serve
 
 
 def post(url, route, data):
@@ -43,6 +42,8 @@ def check(mode, root, direct=False):
         # must have a winner, even while one batch moves the entire stock.
         pair = {"ids": [20014, 10007], "units": 16}
         assert post(url, "quote", pair)["sku"] == 10007
+        last = 2097151
+        assert quote(last) == {"sku": last, "cents": 100 + last * 48271 % 10007, "stock": 16}
 
         def move(i, source, target):
             return submit(
@@ -154,8 +155,9 @@ def check(mode, root, direct=False):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Use normal Python assertions")
-    subprocess.run(["cargo", "build", "--release", "--locked"], cwd=HERE, check=True)
-    for mode in sys.argv[1:] or MODES:
+    modes = sys.argv[1:] or MODES
+    build(modes)
+    for mode in modes:
         for direct in [False, True] if mode in ("native", "sqlite") else [False]:
             with tempfile.TemporaryDirectory() as tmp:
                 check(mode, tmp, direct)

@@ -116,11 +116,33 @@ where
     /// and JSON schema stable. State, operations and replies must round-trip
     /// losslessly. Bound values before admission to fit RamDB items.
     pub fn open(dir: impl AsRef<Path>) -> ramdb::Result<(Self, View<T>)> {
-        let store = Local::open(dir)?;
+        Self::open_seeded(dir, std::iter::empty())
+    }
+
+    /// Like [Self::open], but load initial records in one durable commit
+    /// without creating receipts. Only consumes rows at recovered LSN zero.
+    /// An empty iterator leaves the table uninitialized. Last key wins.
+    pub fn open_seeded(
+        dir: impl AsRef<Path>,
+        rows: impl IntoIterator<Item = (u32, T)>,
+    ) -> ramdb::Result<(Self, View<T>)> {
+        let mut store = Local::open(dir)?;
         if store.db.get(feed::FORMAT).is_some() {
             return Err(ramdb::Error::InvalidArgument(
                 "use Feed::open for this directory".into(),
             ));
+        }
+        if store.db.stats().current_lsn == 0 {
+            let mut rows = rows.into_iter().peekable();
+            if rows.peek().is_some() {
+                let epoch = store.db.begin_epoch();
+                for (key, value) in rows {
+                    let bytes = serde_json::to_vec(&value)
+                        .map_err(|e| ramdb::Error::InvalidArgument(e.to_string()))?;
+                    epoch.put(&key.to_be_bytes(), &bytes)?;
+                }
+                epoch.sync()?;
+            }
         }
         let reader = store.db.reader();
         let table = Self::start(store);
