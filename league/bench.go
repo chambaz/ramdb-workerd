@@ -10,7 +10,9 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,8 +28,9 @@ type Board struct {
 }
 type Standing struct{ Played, Points int }
 type Sample struct {
-	Reads, Writes []int64
-	Plays         [teams][]int
+	Reads, Writes         []int64
+	CopyReads, CopyWrites []int64
+	Plays                 [teams][]int
 }
 type Game struct{ Home, Away, A, B int }
 
@@ -112,6 +115,30 @@ func request(c *http.Client, url string, body []byte, out any) int64 {
 	return us
 }
 
+// Classify by request start. Poll only for the prefilled benchmark so
+// neither server has to expose profiling endpoints.
+func watch(dir string, active *atomic.Bool, done <-chan struct{}) {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			entries, err := os.ReadDir(dir)
+			check(err)
+			copying := false
+			for _, entry := range entries {
+				if strings.HasSuffix(entry.Name(), ".snap.tmp") {
+					copying = true
+					break
+				}
+			}
+			active.Store(copying)
+		}
+	}
+}
+
 func main() {
 	url := os.Args[1]
 	count, e := strconv.Atoi(os.Args[2])
@@ -121,6 +148,17 @@ func main() {
 	if reads < 0 {
 		final(http.DefaultClient, url, count)
 		return
+	}
+	var copying atomic.Bool
+	offset := 0
+	var initial Board
+	if len(os.Args) == 6 {
+		offset, e = strconv.Atoi(os.Args[4])
+		check(e)
+		initial = final(http.DefaultClient, url, offset)
+		done := make(chan struct{})
+		defer close(done)
+		go watch(os.Args[5], &copying, done)
 	}
 	var samples [pitches]Sample
 	var ready, done sync.WaitGroup
@@ -132,15 +170,27 @@ func main() {
 			defer done.Done()
 			c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{}}
 			defer c.CloseIdleConnections()
-			b := final(c, url, 0)
+			var b Board
+			request(c, url, nil, &b)
+			verify(b)
+			for _, n := range b.Latest {
+				if n != offset {
+					panic("wrong starting sequence")
+				}
+			}
 			s := &samples[p]
 			ready.Done()
 			<-start
-			for n := 1; n <= count; n++ {
+			for n := offset + 1; n <= offset+count; n++ {
 				g := fixture(p, n)
 				body := fmt.Appendf(nil, `{"pitch":%d,"number":%d,"home":%d,"away":%d,"goals":[%d,%d]}`, p, n, g.Home, g.Away, g.A, g.B)
 				var replies []Standing
-				s.Writes = append(s.Writes, request(c, url, body, &replies))
+				active := copying.Load()
+				us := request(c, url, body, &replies)
+				s.Writes = append(s.Writes, us)
+				if active {
+					s.CopyWrites = append(s.CopyWrites, us)
+				}
 				if len(replies) != 2 {
 					panic("receipt count")
 				}
@@ -150,7 +200,12 @@ func main() {
 				for i := 0; i < reads; i++ {
 					last := b.Lsn
 					b = Board{}
-					s.Reads = append(s.Reads, request(c, url, nil, &b))
+					active := copying.Load()
+					us := request(c, url, nil, &b)
+					s.Reads = append(s.Reads, us)
+					if active {
+						s.CopyReads = append(s.CopyReads, us)
+					}
 					verify(b)
 					if b.Latest[p] != n || b.Lsn < last {
 						panic("stale read")
@@ -164,31 +219,41 @@ func main() {
 	close(start)
 	done.Wait()
 	elapsed := time.Since(begin).Seconds()
-	b := final(http.DefaultClient, url, count)
+	b := final(http.DefaultClient, url, offset+count)
 	for k, t := range b.Teams {
 		var seen []int
 		for _, s := range samples {
 			seen = append(seen, s.Plays[k]...)
 		}
 		sort.Ints(seen)
-		if len(seen) != t.Wins+t.Draws+t.Losses {
+		prior := 0
+		if offset > 0 {
+			start := initial.Teams[k]
+			prior = start.Wins + start.Draws + start.Losses
+		}
+		if prior+len(seen) != t.Wins+t.Draws+t.Losses {
 			panic("wrong receipt total")
 		}
 		for i, n := range seen {
-			if i+1 != n {
+			if prior+i+1 != n {
 				panic("duplicate or missing receipt")
 			}
 		}
 	}
 	result := map[string]any{"seconds": elapsed, "lsn": b.Lsn, "keep": b.Keep, "per_pitch": count, "reads_per_match": reads,
 		"matches_s": float64(pitches*count) / elapsed, "requests_s": float64(pitches*count*(reads+1)) / elapsed}
-	for _, kind := range []string{"read", "write"} {
+	for _, kind := range []string{"read", "write", "copy_read", "copy_write"} {
 		var times []int64
 		for _, s := range samples {
-			if kind == "read" {
+			switch kind {
+			case "read":
 				times = append(times, s.Reads...)
-			} else {
+			case "write":
 				times = append(times, s.Writes...)
+			case "copy_read":
+				times = append(times, s.CopyReads...)
+			case "copy_write":
+				times = append(times, s.CopyWrites...)
 			}
 		}
 		if n := len(times); n > 0 {

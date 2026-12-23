@@ -91,6 +91,11 @@ average after 4.19 million matches, down from 823 ms. Sampled WAL
 peaked at 80 MiB. Write p99 stayed around 0.9 ms on hog1. The OS
 cache was warm and the live data fit in a 156 KiB snapshot.
 
+With [millions of retained receipts](LARGE.md), automatic snapshots
+still shortened restart and limited WAL growth. At 7.08 million live
+receipts the full-run write p99 was 0.91 ms, but the slowest
+writes during a snapshot took 1.48 seconds.
+
 ### Receipt retention before automatic snapshots
 
 On hog1, keeping 32 receipts per pitch reduced server memory at the
