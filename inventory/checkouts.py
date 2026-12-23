@@ -17,13 +17,12 @@ from run import build
 from verify import post
 
 MODES = ["checkout", "checkout-sqlite"]
+CURRENT = "target/release/live-inventory"
 
 
 @contextmanager
-def serve(mode, root):
-    proc = subprocess.Popen(
-        ["target/release/live-inventory", mode, root, "0"], stdout=subprocess.PIPE, text=True
-    )
+def serve(mode, root, binary=CURRENT):
+    proc = subprocess.Popen([binary, mode, root, "0"], stdout=subprocess.PIPE, text=True)
     try:
         url = proc.stdout.readline().strip()
         if not url.startswith("http://127.0.0.1:"):
@@ -38,7 +37,7 @@ def line(sku, units=1):
     return {"sku": sku, "units": units, "cents": 100 + sku * 48271 % 10007}
 
 
-def check(mode, root):
+def check(mode, root, first=CURRENT, second=CURRENT):
     def submit(order):
         return post(url, "checkout", order)
 
@@ -66,7 +65,7 @@ def check(mode, root):
     }
     over = {"id": "over", "customer": 1, "items": [line(0), line(1, 3)]}
     declined = {"status": "declined", "error": {"reason": "insufficient_credit"}}
-    with serve(mode, root) as url:
+    with serve(mode, root, first) as url:
         for invalid in (
             dict(order, items=[]),
             dict(order, customer=1 << 19),
@@ -138,6 +137,21 @@ def check(mode, root):
             ]
             * 32
         )
+        # Check all 32 prefix totals, then replay in a different order on restart.
+        rewards = [
+            {"id": f"points-{i}", "customer": 4, "items": [line(10007 * (1 + i // 16))]}
+            for i in range(32)
+        ]
+        with ThreadPoolExecutor(32) as clients:
+            paid_orders = list(clients.map(submit, rewards))
+        assert sorted(r["receipt"]["points"] for r in paid_orders) == list(range(1, 33))
+        for r in paid_orders:
+            n = r["receipt"]["points"]
+            assert r == {
+                "status": "paid",
+                "receipt": {"charged": 100, "earned": 1, "balance": 35000 - 100 * n, "points": n},
+            }
+        expect(4, 31800, 32, {10007: 0, 20014: 0})
         # Send without reading a reply. Kill on context exit, then resolve by ID.
         unknown = {"id": "pending", "customer": 3, "items": [line(3), line(4)]}
         charge = sum(i["cents"] for i in unknown["items"])
@@ -146,7 +160,9 @@ def check(mode, root):
             "POST", "/api/checkout", json.dumps(unknown), {"Content-Type": "application/json"}
         )
     conn.close()
-    with serve(mode, root) as url:
+    with serve(mode, root, second) as url:
+        assert [submit(o) for o in reversed(rewards)] == paid_orders[::-1]
+        expect(4, 31800, 32, {10007: 0, 20014: 0})
         before = statement(3, 3, 4)
         assert (before["balance"], before["points"], [i["stock"] for i in before["items"]]) in (
             (35000, 0, [16, 16]),
@@ -169,8 +185,8 @@ def check(mode, root):
         audit_winner()
 
 
-def trial(mode, root, long):
-    with serve(mode, root) as url:
+def trial(mode, root, long, binary=CURRENT, burst=False):
+    with serve(mode, root, binary) as url:
         warm = {"id": "seed", "customer": 524287, "items": [line(0, 17)]}
         assert post(url, "checkout", warm)["error"]["reason"] == "unavailable"
         if mode == "checkout":
@@ -181,7 +197,9 @@ def trial(mode, root, long):
                 time.sleep(0.05)
         time.sleep(0.25)
         cmd = ["taskset", "-c", os.getenv("CLIENT_CPUS", "24-31"), "./checkout-client", url]
-        if long:
+        if burst:
+            cmd.append("burst")
+        elif long:
             cmd.append("long")
         rows = []
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as client:
@@ -192,7 +210,7 @@ def trial(mode, root, long):
                         int(p.stem) for p in (Path(root) / "checkout").glob("*.snap")
                     )
                 rows.append(row)
-            if client.wait() or len(rows) != 2:
+            if client.wait() or len(rows) != (1 if burst else 2):
                 raise RuntimeError("checkout benchmark failed")
         return rows
 

@@ -1,9 +1,11 @@
 //! Ordered operations with durable, replayable replies.
 //! See examples/seats.rs for a complete local application.
 
+mod collection;
 mod feed;
 mod local;
 mod procedure;
+pub use collection::{Collection, Counter, Rows};
 pub use feed::{Feed, Report};
 pub use local::{Snapshot, View};
 pub use procedure::{Draft, Procedure, ProcedureStore, ProcedureView, Procedures};

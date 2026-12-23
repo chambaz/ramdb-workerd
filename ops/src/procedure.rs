@@ -291,3 +291,74 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+    use Receipt::{Conflict, Reply};
+
+    collections! {
+        #[derive(Clone, Serialize, Deserialize)]
+        enum Row {
+            Value(u32) => VALUES[u32; 2],
+            Points(u32) => POINTS[u32; 2] as counter,
+        }
+    }
+
+    #[derive(Serialize, Deserialize, PartialEq, Eq)]
+    struct Reward(u32, u32);
+    impl Procedure for Reward {
+        type State = Row;
+        type Success = u32;
+        type Rejection = ();
+        fn run(&self, draft: &mut Draft<Row>) -> Result<u32, ()> {
+            VALUES.put(draft, 0, VALUES.get(draft, 0) + 1);
+            POINTS.add(draft, 0, self.0).ok_or(())?;
+            POINTS.add(draft, 0, self.1).ok_or(())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "collection index out of range")]
+    fn out_of_range_cannot_reach_next_collection() {
+        let _ = VALUES.seed(2, 0);
+    }
+
+    #[test]
+    fn additions_commute_but_receipts_keep_the_ordered_total() {
+        let dir = std::env::temp_dir().join(format!("ops-counter-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (i, (a, b)) in [(2, 7), (7, 2)].into_iter().enumerate() {
+            let path = dir.join(i.to_string());
+            let seed = [
+                VALUES.seed(0, 0),
+                VALUES.seed(1, 42),
+                POINTS.seed(0, 0),
+                POINTS.seed(1, 9),
+            ];
+            drop(Procedures::<Reward>::open_seeded(&path, seed).unwrap());
+            let local = Local::open(&path).unwrap();
+            let reader = local.db.reader();
+            let mut w = Writer {
+                local,
+                group: BTreeMap::new(),
+                changed: false,
+            };
+            assert_eq!(w.decide("a", &Reward(1, a)), Reply(Ok(a + 1)));
+            assert_eq!(w.decide("overflow", &Reward(1, u32::MAX)), Reply(Err(())));
+            assert_eq!(w.decide("b", &Reward(1, b)), Reply(Ok(11)));
+            assert_eq!(w.decide("a", &Reward(1, a)), Reply(Ok(a + 1)));
+            assert_eq!(w.decide("a", &Reward(0, a)), Conflict);
+            assert_eq!(w.group.len(), 2);
+            let old = Snapshot::<Row>::new(&reader, None);
+            ProcedureStore::<Reward>::commit(&mut w);
+            let new = Snapshot::<Row>::new(&reader, None);
+            assert_eq!(POINTS.get(&old, 0), 0);
+            assert_eq!(POINTS.get(&new, 0), 11);
+            assert_eq!(VALUES.get(&new, 0), 2);
+            assert_eq!(POINTS.get(&new, 1), 9);
+            assert_eq!(VALUES.get(&new, 1), 42);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

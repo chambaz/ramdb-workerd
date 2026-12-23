@@ -164,6 +164,53 @@ request with its result within one RamDB item and validate before admission.
 IDs take 1–64 bytes and receipts stay indefinitely. A single writer
 runs these calls in order. Up to 32 calls can share a durable commit.
 
+## Name the collections in a procedure
+
+Use [`collections!`](src/collection.rs) for dense, seeded records. The
+declaration generates a row enum and one typed handle per collection.
+[Inventory checkout](../inventory/src/checkout/mod.rs) uses three.
+
+```rust
+collections! {
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum Row {
+        Item(Offer) => ITEMS[u32; OFFERS],
+        Credit(u32) => BALANCES[Customer; CUSTOMERS],
+        Points(u32) => LOYALTY[Customer; CUSTOMERS] as counter,
+    }
+}
+```
+
+`ITEMS.get(cart, sku)` returns an `Offer`. The other two handles require
+a `Customer` key. Define a stable conversion from each key type into
+a zero-based `u32` index. Use `handle.seed(key, value)` to supply rows to
+`Procedures::open_seeded`. Read with the same handle inside a draft or
+through a committed snapshot.
+
+`BALANCES.put(cart, customer, balance)` sets a value. The `LOYALTY`
+handle exposes `add` instead of `put`. For example, in a rule where
+overflow is a business rejection, use
+
+```rust
+let total = LOYALTY.add(cart, customer, earned).ok_or(Overflow)?;
+```
+
+Nonnegative additions that fit commute. Adding 3 then 5 to zero gives
+receipts of 3 and 8. Reversing them gives 5 and 8. Overflow returns
+`None` and leaves the counter unchanged. Return `Err` to discard the
+other edits too. When either addition fits alone but their sum would
+overflow, the first succeeds. The writer runs the calls in order and
+stores one final value per changed key per group.
+
+The handles check types at compile time. They don't hide the underlying
+row enum or prevent raw draft writes. Validate indices before admission.
+An out-of-range access or a read of a missing or mismatched row panics.
+Seed all rows. The declaration packs collections consecutively into the
+existing 32-bit key space. **Keep the order, sizes, variants and key
+conversions fixed.** Reopening checks the store format only. Changing a
+size can silently redirect reads. Use a fresh directory and migrate the
+data for a new layout.
+
 ## Automatic disk snapshots
 
 Local tables, feeds and procedures schedule full snapshots. You don't

@@ -165,6 +165,10 @@ func phase(shared bool) {
 			audit(c, b, charge, won)
 		}
 	}
+	report(times, shared, wins, seconds)
+}
+
+func report(times []int64, shared bool, wins int, seconds float64) {
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	check(json.NewEncoder(os.Stdout).Encode(map[string]any{"shared": shared, "orders": count, "wins": wins, "seconds": seconds, "rps": float64(count) / seconds, "p50_us": times[(count-1)/2], "p99_us": times[(99*count-1)/100], "max_us": times[count-1]}))
 }
@@ -172,6 +176,97 @@ func main() {
 	if len(os.Args) == 3 && os.Args[2] == "long" {
 		count *= 2
 	}
-	phase(false)
-	phase(true)
+	if len(os.Args) == 3 && os.Args[2] == "burst" {
+		bursts()
+	} else {
+		phase(false)
+		phase(true)
+	}
+}
+
+// One fresh customer per wave of 32. Six same-price offers have 16
+// units each. Two sets of 16 buyers each order three distinct items.
+func bursts() {
+	waves := count / lanes
+	var groups [][6]int
+	for i := 0; len(groups) < waves; i++ {
+		// The price repeats every 10007 SKUs.
+		if 100+i*48271%10007 > 360 {
+			continue
+		}
+		for sku := i; sku+5*10007 < 1<<21 && len(groups) < waves; sku += 6 * 10007 {
+			groups = append(groups, [6]int{sku, sku + 10007, sku + 20014, sku + 30021, sku + 40028, sku + 50035})
+		}
+	}
+	times := make([]int64, count)
+	steps := make([]int, count)
+	// Wait for all clients between waves. Each keeps one HTTP connection.
+	barriers := make([]sync.WaitGroup, waves+1)
+	for i := range barriers {
+		barriers[i].Add(lanes)
+	}
+	gate := make(chan struct{})
+	for lane := 0; lane < lanes; lane++ {
+		go func(lane int) {
+			c := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
+			defer c.CloseIdleConnections()
+			var warm struct{ Balance int }
+			post(c, "statement", map[string]any{"customer": 0, "skus": []int{}}, &warm)
+			if warm.Balance != credit {
+				panic(warm)
+			}
+			barriers[0].Done()
+			<-gate
+			for wave, skus := range groups {
+				i := wave*lanes + lane
+				b := order{ID: fmt.Sprintf("burst-%06d", i), Customer: wave}
+				price := 100 + skus[0]*48271%10007
+				for j := range b.Items {
+					b.Items[j] = line{skus[3*(lane/16)+j], 1, price}
+				}
+				var r result
+				times[i] = post(c, "checkout", b, &r)
+				cost := 3 * price
+				step := (credit - r.Receipt.Balance) / cost
+				if r.Status != "paid" || step < 1 || step > lanes || r.Receipt != (paid{cost, credit - cost*step, cost / 100, step * (cost / 100)}) {
+					panic(r)
+				}
+				steps[i] = step
+				barriers[wave+1].Done()
+				barriers[wave+1].Wait()
+			}
+		}(lane)
+	}
+	barriers[0].Wait()
+	start := time.Now()
+	close(gate)
+	barriers[waves].Wait()
+	seconds := time.Since(start).Seconds()
+	c := &http.Client{Timeout: 30 * time.Second}
+	for wave, skus := range groups {
+		var seen [lanes + 1]bool
+		for _, step := range steps[wave*lanes : (wave+1)*lanes] {
+			if step == 0 || seen[step] {
+				panic(step)
+			}
+			seen[step] = true
+		}
+		if wave%128 == 0 || wave == waves-1 {
+			var s struct {
+				Balance, Points int
+				Items           []struct{ SKU, Stock int }
+			}
+			post(c, "statement", map[string]any{"customer": wave, "skus": skus}, &s)
+			cost := 3 * (100 + skus[0]*48271%10007)
+			if s.Balance != credit-lanes*cost || s.Points != lanes*(cost/100) || len(s.Items) != 6 {
+				panic(s)
+			}
+			for j, item := range s.Items {
+				if item.SKU != skus[j] || item.Stock != 0 {
+					panic(s)
+				}
+			}
+		}
+	}
+	report(times, true, count, seconds)
 }

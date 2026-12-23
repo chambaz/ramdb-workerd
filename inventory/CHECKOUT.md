@@ -47,10 +47,14 @@ in a private draft and adds up the cost. If the debit fails here,
 all the earlier stock edits go away.
 
 ```rust
-let balance = before
+let customer = Customer(self.customer);
+let balance = BALANCES.get(cart, customer)
     .checked_sub(charged)
     .ok_or(Declined::InsufficientCredit)?;
-cart.put(credit(self.customer), Row::Credit(balance));
+BALANCES.put(cart, customer, balance);
+let earned = charged / 100;
+let points = LOYALTY.add(cart, customer, earned)
+    .expect("a customer can earn at most 350 points on the initial credit");
 ```
 
 A successful checkout adds one point per full dollar on the total.
@@ -78,14 +82,18 @@ the stock changes, checks credit, then writes the points and stock.
 It also looks up, compares and saves receipts. A per-order savepoint
 would be another option.
 
-Rust's `?` is useful here. You can add a new reason to decline after
-a draft write without revisiting the undo logic. The awkward part is
-fitting three kinds of records into one numeric key space. The app
-assigns key ranges and unpacks a `Row` enum at each read. SQLite has
-named tables and can answer ad hoc questions about them. Typed keys
-for each record type would make this Rust example easier to change.
+The [typed collections](../ops/README.md#name-the-collections-in-a-procedure)
+keep stock, credit and points separate. The Rust compiler catches an
+attempt to index credit by SKU or replace the points total through
+the counter handle. The store has no top-ups, so a customer can earn
+at most 350 points. A different rule may need to reject overflow.
 
-## hog1 results
+See [the comparison with the original rule](COLLECTIONS.md) for the
+32-order burst test and a replay test across both versions.
+
+## Original checkout results on hog1
+
+The following measurements used the [original numeric keys](https://github.com/vmunix/ramdb-workerd/tree/04370c8/inventory).
 
 Three paired runs on December 23, 2026, with 262,144 three-line orders
 per phase. Rates count all decisions, including declines. The table

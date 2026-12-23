@@ -7,27 +7,32 @@ use crate::{
     status,
 };
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
-use ramdb_ops::{Change, Draft, Procedure, ProcedureView, Procedures, Receipt, Record};
+use ramdb_ops::{
+    Change, Draft, Procedure, ProcedureView, Procedures, Receipt, Record, collections,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
 const CUSTOMERS: u32 = 1 << 19;
 const CREDIT: u32 = 35_000;
-fn credit(id: u32) -> u32 {
-    OFFERS + id
-}
-fn loyalty(id: u32) -> u32 {
-    OFFERS + CUSTOMERS + id
+
+#[derive(Clone, Copy)]
+struct Customer(u32);
+impl From<Customer> for u32 {
+    fn from(id: Customer) -> Self {
+        id.0
+    }
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
-enum Row {
-    #[default]
-    Missing,
-    Item(Offer),
-    Credit(u32),
-    Points(u32),
+// Keep the existing order, lengths and JSON tags for stored checkouts.
+collections! {
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum Row {
+        Item(Offer) => ITEMS[u32; OFFERS],
+        Credit(u32) => BALANCES[Customer; CUSTOMERS],
+        Points(u32) => LOYALTY[Customer; CUSTOMERS] as counter,
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -68,27 +73,21 @@ impl Procedure for Checkout {
         // At most 256 lines, 16 units per offer and 10,106 cents per unit.
         let mut charged = 0;
         for (index, (sku, edit)) in self.items.iter().enumerate() {
-            let Row::Item(item) = cart.get(*sku) else {
-                unreachable!()
-            };
-            let (next, cost) = reserve(item, edit, index)?;
-            cart.put(*sku, Row::Item(next));
+            let (next, cost) = reserve(ITEMS.get(cart, *sku), edit, index)?;
+            ITEMS.put(cart, *sku, next);
             charged += cost;
         }
-        let Row::Credit(before) = cart.get(credit(self.customer)) else {
-            unreachable!()
-        };
-        let balance = before
+        let customer = Customer(self.customer);
+        let balance = BALANCES
+            .get(cart, customer)
             .checked_sub(charged)
             .ok_or(Declined::InsufficientCredit)?;
-        cart.put(credit(self.customer), Row::Credit(balance));
+        BALANCES.put(cart, customer, balance);
 
-        let Row::Points(previous) = cart.get(loyalty(self.customer)) else {
-            unreachable!()
-        };
         let earned = charged / 100;
-        let points = previous + earned;
-        cart.put(loyalty(self.customer), Row::Points(points));
+        let points = LOYALTY
+            .add(cart, customer, earned)
+            .expect("a customer can earn at most 350 points on the initial credit");
         Ok(Paid {
             charged,
             balance,
@@ -111,11 +110,11 @@ struct Shop {
 pub(super) fn router(mode: &str, root: &Path) -> Router {
     let shop = match mode {
         "checkout" => {
-            let offers = (0..OFFERS).map(|i| (i, Row::Item(Offer::initial(i))));
+            let offers = (0..OFFERS).map(|i| ITEMS.seed(i, Offer::initial(i)));
             let accounts = (0..CUSTOMERS).flat_map(|i| {
                 [
-                    (credit(i), Row::Credit(CREDIT)),
-                    (loyalty(i), Row::Points(0)),
+                    BALANCES.seed(Customer(i), CREDIT),
+                    LOYALTY.seed(Customer(i), 0),
                 ]
             });
             let (orders, reads) =
@@ -194,24 +193,15 @@ async fn statement(
     Ok(Json(match &shop.reads {
         Reads::Local(reads) => {
             let view = reads.snapshot().map_err(status)?;
-            let Row::Credit(balance) = view.get(credit(q.customer)) else {
-                unreachable!()
-            };
-            let Row::Points(points) = view.get(loyalty(q.customer)) else {
-                unreachable!()
-            };
-            let items = q
-                .skus
-                .into_iter()
-                .map(|sku| match view.get(sku) {
-                    Row::Item(i) => i,
-                    _ => unreachable!(),
-                })
-                .collect();
+            let customer = Customer(q.customer);
             Statement {
-                balance,
-                points,
-                items,
+                balance: BALANCES.get(&view, customer),
+                points: LOYALTY.get(&view, customer),
+                items: q
+                    .skus
+                    .into_iter()
+                    .map(|sku| ITEMS.get(&view, sku))
+                    .collect(),
             }
         }
         #[cfg(feature = "controls")]
@@ -243,4 +233,20 @@ fn largest_checkout_receipt_fits() {
         points: 350,
     });
     assert!(serde_json::to_vec(&(request, result)).unwrap().len() + 4 + 64 + 24 <= 65536);
+}
+
+#[test]
+fn existing_checkout_layout() {
+    let customer = Customer(7);
+    let (sku, item) = ITEMS.seed(1, Offer::initial(1));
+    let (credit, balance) = BALANCES.seed(customer, 100);
+    let (points, loyalty) = LOYALTY.seed(customer, 9);
+    assert_eq!((sku, credit, points), (1, 2_097_159, 2_621_447));
+    assert_eq!(
+        json!(item),
+        json!({"Item":{"sku":1,"cents":8343,"stock":16}})
+    );
+    assert_eq!(json!(balance), json!({"Credit":100}));
+    assert_eq!(json!(loyalty), json!({"Points":9}));
+    assert_eq!(LOYALTY.seed(Customer(CUSTOMERS - 1), 0).0, 3_145_727);
 }
