@@ -19,7 +19,10 @@ counters at once. Grouping cut the median time for all 12 replies from
 **69.8 ms to 13.5 ms** and reduced bucket requests by **79%**. We timed
 100 bursts with grouping and 100 without it, using the same Worker and
 a local S3 test server on one Mac. Sending the requests one at a time
-took about 80 ms either way.
+took about 80 ms either way. Both runs used RamDB. In a separate
+[comparison with stock workerd clustering](benchmarks/cluster/README.md),
+one SQLite Durable Object storing all the counters handled more writes
+per second than one RamDB pool.
 
 If the machine dies, you can [start a replacement](docs/bucket.md#start-the-server-or-move-it-to-another-machine)
 from the snapshots and log in the bucket. Once it takes ownership, the

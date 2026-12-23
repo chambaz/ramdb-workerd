@@ -1,0 +1,6 @@
+{
+  "name": "counter",
+  "main": "app.ts",
+  "compatibility_date": "2026-10-01",
+  "exports": { "Counter": { "type": "durable-object", "storage": "sqlite" } }
+}
