@@ -1,0 +1,193 @@
+# Live inventory
+
+A shopper has a list of nearby sellers. Which one has the cheapest offer
+in stock? Can they still buy it when 31 other shoppers click at once?
+
+The browser sends one list of offer IDs and gets one quote. It then
+sends a reservation with the quoted price. The server checks stock again,
+decides who gets the last unit and saves each buyer's result. The browser
+never writes a stock count.
+
+This is a local experiment with its own API. It uses the public RamDB
+crate and stock workerd. It doesn't use objectd, a bucket or the
+single-record callback SDK.
+
+## Try it
+
+From the repository root, use Python 3.11+, Node 22+, Rust 1.96+,
+pkg-config and SQLite development headers on macOS or Linux. Use a
+recent SQLite with room for at least 1,025 SQL parameters.
+
+```sh
+npm ci --ignore-scripts
+cd inventory
+python3 run.py
+```
+
+Open [localhost](http://127.0.0.1:8787). Each new store starts with
+2,097,152 fixed-price offers and 16 units per offer.
+
+1. Click **Send 32 buyers**. The browser issues separate requests. Its
+   connection limit may queue some. On fresh stock, 16 get a unit.
+2. Click **Replay requests**. Each buyer gets their original receipt.
+   Hover over a receipt to see how many units remained at that point.
+3. With zero left, click **Try a mixed batch**. Watch what happens to
+   the second request for two units. Replay that batch too.
+
+Use Ctrl-C to stop. Restart with the same mode and directory to keep
+stock and receipts. To start fresh, pass `--data` with a new directory.
+Use one server at a time per store. The UI keeps request IDs in the
+open tab until the next action or reload. A real checkout would keep
+its order ID across reloads.
+
+| Run with `python3 run.py …` | Request path |
+| --- | --- |
+| `worker` (default) | Stock workerd → Rust over a loopback service binding → RamDB |
+| `native` | Same Rust server and RamDB store, direct HTTP |
+| `worker-sqlite` | Same Worker → Rust → SQLite |
+| `sqlite` | Same Rust server and SQLite store, direct HTTP |
+| `stock` | Stock workerd → one SQLite Durable Object for the catalog |
+
+## What merges
+
+Here is the mixed batch from the [browser](index.html). Each helper
+creates a command with a unique ID. Reuse those commands to retry.
+
+```js
+const batch = [restock(item, 3), reserve(item, 2), reserve(item, 2), reserve(item, 1)];
+const replies = await submit(batch);
+```
+
+| Change | Decision from empty stock | Units left |
+| --- | --- | ---: |
+| +3 | applied | 3 |
+| −2 | applied | 1 |
+| −2 | unavailable | 1 |
+| −1 | applied | 0 |
+
+Adding the numbers first gives −2 and loses the three successful
+changes. Reservations are order-sensitive. The owner evaluates each
+command against a private draft, then writes one final count per SKU
+and a receipt per new command. A reader can see the batch before or
+after commit. The intermediate counts belong to the receipts.
+
+The [Rust rules](src/model.rs) have no locks or I/O. The
+[owner](src/main.rs) takes up to 32 already queued requests in admission
+order. The [store](src/store.rs) publishes the counts and receipts in
+one RamDB sync or SQLite transaction before releasing replies. Quotes
+use a single committed RamDB read view or one SQL statement.
+The [Durable Object](worker.js) uses a synchronous storage transaction
+and merges within one call. Stock workerd controls its disk writes.
+Neither path promises that concurrent HTTP replies arrive in order.
+
+- `POST /api/quote` takes `{"ids":[0,42,9],"units":1}` with 1–1,024 IDs.
+  It returns the cheapest available offer, breaking ties by lower SKU,
+  or `null`. A quote doesn't hold stock.
+- `POST /api/changes` takes 1–256 commands such as
+  `[{"id":"order-1","op":"reserve","sku":0,"units":1,"cents":100}]`.
+  Omit cents for `restock`. Use positive integer units and IDs of 1–64
+  ASCII letters, digits or hyphens. Both endpoints accept JSON up to 64 KiB.
+- A malformed request applies nothing. Valid commands return individual
+  decisions in array order. An unavailable item, price mismatch or
+  stock overflow doesn't undo other commands. Repeat an ID with the same
+  command for the saved decision, including declines. Changing the
+  command returns a conflict. Unknown outcome? Resend the original IDs.
+
+This is a trusted loopback demo. There is no authentication, receipt
+expiry, background RamDB snapshot policy or remote recovery. Prices
+stay fixed. Receipts and the WAL can grow without bound.
+
+## What changed on hog1
+
+RamDB's largest advantage came when quotes and reservations ran
+together. In native Rust it served 15.46 times the mixed traffic
+of SQLite. For read-only quotes the ratio was 2.87 at 128 candidates
+and 2.14 at 1,024. Through the same Worker those read-only ratios
+fell to 1.06 and 1.18. Moving the lookup loop into one request
+still leaves a substantial gap between native Rust and the Worker.
+
+Mean HTTP requests per second over two trials, with the two measured
+mixed write p99s in milliseconds. One quote returns one winner.
+
+| Path | 128 IDs | 1,024 IDs | 80% quotes, 20% changes | Write p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Native RamDB | 145,579 | 27,815 | 127,351 | 1.064 / 1.091 |
+| Native SQLite | 50,663 | 12,972 | 8,235 | 8.363 / 8.493 |
+| Worker → RamDB | 10,520 | 9,561 | 10,449 | 3.917 / 4.391 |
+| Worker → SQLite | 9,885 | 8,104 | 6,944 | 9.362 / 9.381 |
+| SQLite Durable Object | 2,414 | 434 | 2,532 | 17.330 / 16.976 |
+
+The Worker with RamDB handled 4.13 times the mixed traffic of one
+SQLite Durable Object. Switching just the engine behind the same Worker
+gave 1.50 times the throughput. The DO comparison also changes the
+execution model, SQL parameter handling and concurrency. The native
+mixed gap was much larger than the read-only gap. These runs don't
+isolate SQLite checkpoint work, cache behavior or time in the Worker.
+
+### Does merging help?
+
+Each client alternated reserve and restock for one SKU, 127 commands per
+request. Each request changed the final count by one. Each trial started
+fresh and processed 10,240 requests (1,300,480 commands). The control
+read and saved stock after every command inside the same transaction
+policy. Both variants saved every receipt. Actual commit group sizes
+depend on arrivals.
+
+| Path | Save each edit, commands/s | Merge by SKU, commands/s | Change |
+| --- | ---: | ---: | ---: |
+| Native RamDB | 961,600 | 1,059,777 | +10% |
+| Native SQLite | 270,371 | 366,849 | +36% |
+| Worker → RamDB | — | 859,793 | — |
+| Worker → SQLite | — | 349,730 | — |
+| SQLite Durable Object | — | 120,139 | — |
+
+Merging helped SQLite more. The reason to use this API with either
+engine is that callers can submit independent changes without reading,
+locking or replacing stock. The mixed test sends one change
+per write request. The batch numbers assume the caller already has
+127 changes to send.
+
+### Reproduce
+
+On Linux, from this directory after installing the root npm dependencies,
+use Go, taskset and two disjoint CPU sets. The correctness test also
+runs on macOS.
+
+```sh
+python3 -B verify.py
+go build -o client bench.go
+CLIENT_CPUS=24-31 taskset -c 8-15 python3 -B benchmark.py > results.jsonl
+python3 summary.py results.jsonl
+```
+
+[Verification](verify.py) builds the release server. It races buyers,
+reads while stock moves between offers, checks failed and duplicate
+commands, kills the processes after sending a batch without reading
+its reply, confirms the listener closed, then reopens and replays.
+The kill can precede admission or follow commit. It doesn't simulate a power failure.
+
+[The driver](benchmark.py) runs each path in both orders on fresh
+stores on local NVMe (ext4). We used hog1, an AMD EPYC 9554, Rust
+1.100.1, Go 1.27.4, system SQLite 3.54.1 and workerd 2026-12-16.
+RamDB 0.3.2 uses its default config and waits for WAL fdatasync on
+Linux. Rust SQLite uses WAL, synchronous FULL, cached statements and
+per-thread readers with mmap enabled. The DO uses workerd defaults and
+passes IDs via json_each. This measures local responses and checks
+process restart. No bucket, cross-host failover or managed Cloudflare
+service was involved.
+
+[The client](bench.go) uses 32 closed-loop HTTP connections on loopback.
+It checks every response and audits final stock. Timing starts after
+seed and connection setup, includes client work and ends after the last
+response check, before the final audit. Per-request latency runs from
+HTTP POST through body read. Each read-only phase lasts four seconds,
+cycling through a permutation of all IDs. The eight-second mixed phase
+uses 128 IDs with a known cheapest offer per client. Each client changes
+only its own winner, alternating one-unit reservations and restocks.
+The separate 127-command test also uses one SKU per client. Contention
+for the same unit across clients is a correctness test here.
+
+Run `python3 summary.py` to check the [saved trials](data/results.jsonl).
+These are short trials. They don't establish steady-state performance
+as receipts accumulate or resolve the full checkpoint costs in the
+[bucket tests](../benchmarks/pooled/README.md).

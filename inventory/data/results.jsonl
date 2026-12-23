@@ -1,0 +1,44 @@
+{"phase": "128", "read": {"count": 533552, "p50_us": 228, "p99_us": 659}, "rps": 133380.75585773305, "seconds": 4.000217247, "trial": 1, "mode": "native", "fold": true}
+{"phase": "1024", "read": {"count": 114381, "p50_us": 1100, "p99_us": 1971}, "rps": 28586.15995131594, "seconds": 4.001271951, "trial": 1, "mode": "native", "fold": true}
+{"phase": "mixed", "read": {"count": 814146, "p50_us": 162, "p99_us": 817}, "rps": 127202.143876126, "seconds": 8.00045478, "write": {"count": 203529, "p50_us": 385, "p99_us": 1064}, "trial": 1, "mode": "native", "fold": true}
+{"phase": "128", "read": {"count": 203630, "p50_us": 624, "p99_us": 1192}, "rps": 50899.61646380361, "seconds": 4.000619536, "trial": 1, "mode": "sqlite", "fold": true}
+{"phase": "1024", "read": {"count": 51974, "p50_us": 2457, "p99_us": 4535}, "rps": 12985.379391724005, "seconds": 4.002501462, "trial": 1, "mode": "sqlite", "fold": true}
+{"phase": "mixed", "read": {"count": 54100, "p50_us": 3819, "p99_us": 8018}, "rps": 8450.193733383436, "seconds": 8.003011781, "write": {"count": 13527, "p50_us": 4078, "p99_us": 8363}, "trial": 1, "mode": "sqlite", "fold": true}
+{"phase": "128", "read": {"count": 41960, "p50_us": 2860, "p99_us": 11492}, "rps": 10484.411203353866, "seconds": 4.002132231, "trial": 1, "mode": "worker", "fold": true}
+{"phase": "1024", "read": {"count": 37954, "p50_us": 3193, "p99_us": 5662}, "rps": 9483.632997174942, "seconds": 4.002052801, "trial": 1, "mode": "worker", "fold": true}
+{"phase": "mixed", "read": {"count": 66691, "p50_us": 2853, "p99_us": 3750}, "rps": 10417.428797448687, "seconds": 8.002358511, "write": {"count": 16673, "p50_us": 2864, "p99_us": 3917}, "trial": 1, "mode": "worker", "fold": true}
+{"phase": "128", "read": {"count": 39477, "p50_us": 2981, "p99_us": 12149}, "rps": 9864.15742404857, "seconds": 4.002065083, "trial": 1, "mode": "worker-sqlite", "fold": true}
+{"phase": "1024", "read": {"count": 32763, "p50_us": 3570, "p99_us": 13127}, "rps": 8185.352071352322, "seconds": 4.002637848, "trial": 1, "mode": "worker-sqlite", "fold": true}
+{"phase": "mixed", "read": {"count": 44682, "p50_us": 4335, "p99_us": 9804}, "rps": 6978.93828695879, "seconds": 8.003223084, "write": {"count": 11172, "p50_us": 4016, "p99_us": 9362}, "trial": 1, "mode": "worker-sqlite", "fold": true}
+{"phase": "128", "read": {"count": 9738, "p50_us": 12742, "p99_us": 17598}, "rps": 2427.8217924164665, "seconds": 4.011002797, "trial": 1, "mode": "stock", "fold": true}
+{"phase": "1024", "read": {"count": 1766, "p50_us": 70135, "p99_us": 94558}, "rps": 435.0574634084321, "seconds": 4.059233891, "trial": 1, "mode": "stock", "fold": true}
+{"phase": "mixed", "read": {"count": 16271, "p50_us": 12177, "p99_us": 17224}, "rps": 2538.5533158714716, "seconds": 8.01204366, "write": {"count": 4068, "p50_us": 12095, "p99_us": 17330}, "trial": 1, "mode": "stock", "fold": true}
+{"phase": "128", "read": {"count": 9623, "p50_us": 12662, "p99_us": 17167}, "rps": 2400.146035230627, "seconds": 4.009339373, "trial": 2, "mode": "stock", "fold": true}
+{"phase": "1024", "read": {"count": 1759, "p50_us": 70289, "p99_us": 94996}, "rps": 433.8293736006954, "seconds": 4.054589447, "trial": 2, "mode": "stock", "fold": true}
+{"phase": "mixed", "read": {"count": 16184, "p50_us": 12308, "p99_us": 17510}, "rps": 2525.012242783173, "seconds": 8.011446304, "write": {"count": 4045, "p50_us": 12124, "p99_us": 16976}, "trial": 2, "mode": "stock", "fold": true}
+{"phase": "128", "read": {"count": 39647, "p50_us": 2969, "p99_us": 11891}, "rps": 9905.218258878553, "seconds": 4.002637697, "trial": 2, "mode": "worker-sqlite", "fold": true}
+{"phase": "1024", "read": {"count": 32116, "p50_us": 3619, "p99_us": 13054}, "rps": 8022.429916700092, "seconds": 4.003275857, "trial": 2, "mode": "worker-sqlite", "fold": true}
+{"phase": "mixed", "read": {"count": 44235, "p50_us": 4383, "p99_us": 9499}, "rps": 6909.841487961342, "seconds": 8.002209616, "write": {"count": 11059, "p50_us": 4115, "p99_us": 9381}, "trial": 2, "mode": "worker-sqlite", "fold": true}
+{"phase": "128", "read": {"count": 42250, "p50_us": 2858, "p99_us": 11246}, "rps": 10556.567074707786, "seconds": 4.002248051, "trial": 2, "mode": "worker", "fold": true}
+{"phase": "1024", "read": {"count": 38578, "p50_us": 3151, "p99_us": 5584}, "rps": 9638.713629601596, "seconds": 4.002401304, "trial": 2, "mode": "worker", "fold": true}
+{"phase": "mixed", "read": {"count": 67093, "p50_us": 2835, "p99_us": 4333}, "rps": 10479.801243305215, "seconds": 8.002251002, "write": {"count": 16769, "p50_us": 2850, "p99_us": 4391}, "trial": 2, "mode": "worker", "fold": true}
+{"phase": "128", "read": {"count": 201735, "p50_us": 627, "p99_us": 1252}, "rps": 50425.59885322217, "seconds": 4.000646588, "trial": 2, "mode": "sqlite", "fold": true}
+{"phase": "1024", "read": {"count": 51864, "p50_us": 2452, "p99_us": 4654}, "rps": 12958.546733104256, "seconds": 4.002300649, "trial": 2, "mode": "sqlite", "fold": true}
+{"phase": "mixed", "read": {"count": 51348, "p50_us": 3969, "p99_us": 8346}, "rps": 8020.800488637373, "seconds": 8.002443159, "write": {"count": 12838, "p50_us": 4200, "p99_us": 8493}, "trial": 2, "mode": "sqlite", "fold": true}
+{"phase": "128", "read": {"count": 631150, "p50_us": 197, "p99_us": 443}, "rps": 157777.6601567799, "seconds": 4.000249461, "trial": 2, "mode": "native", "fold": true}
+{"phase": "1024", "read": {"count": 108204, "p50_us": 1141, "p99_us": 2146}, "rps": 27043.977983789548, "seconds": 4.001038607, "trial": 2, "mode": "native", "fold": true}
+{"phase": "mixed", "read": {"count": 816007, "p50_us": 159, "p99_us": 792}, "rps": 127499.79351407065, "seconds": 8.000169819, "write": {"count": 204013, "p50_us": 396, "p99_us": 1091}, "trial": 2, "mode": "native", "fold": true}
+{"phase": "batch", "rps": 8297.042388626976, "seconds": 1.234174724, "write": {"count": 10240, "p50_us": 3017, "p99_us": 5082}, "trial": 1, "mode": "native", "fold": true}
+{"phase": "batch", "rps": 2884.5059697048227, "seconds": 3.55000132, "write": {"count": 10240, "p50_us": 7835, "p99_us": 17094}, "trial": 1, "mode": "sqlite", "fold": true}
+{"phase": "batch", "rps": 6684.909772379025, "seconds": 1.531808259, "write": {"count": 10240, "p50_us": 3840, "p99_us": 8834}, "trial": 1, "mode": "worker", "fold": true}
+{"phase": "batch", "rps": 2728.521655011104, "seconds": 3.752948041, "write": {"count": 10240, "p50_us": 8730, "p99_us": 20001}, "trial": 1, "mode": "worker-sqlite", "fold": true}
+{"phase": "batch", "rps": 950.1883146346781, "seconds": 10.776811125, "write": {"count": 10240, "p50_us": 28686, "p99_us": 66890}, "trial": 1, "mode": "stock", "fold": true}
+{"phase": "batch", "rps": 7631.470005545291, "seconds": 1.341812258, "write": {"count": 10240, "p50_us": 3373, "p99_us": 5142}, "trial": 1, "mode": "native", "fold": false}
+{"phase": "batch", "rps": 2122.2595342943773, "seconds": 4.825046058, "write": {"count": 10240, "p50_us": 11664, "p99_us": 21213}, "trial": 1, "mode": "sqlite", "fold": false}
+{"phase": "batch", "rps": 2135.5436205356827, "seconds": 4.795032001, "write": {"count": 10240, "p50_us": 11696, "p99_us": 20910}, "trial": 2, "mode": "sqlite", "fold": false}
+{"phase": "batch", "rps": 7511.833070061924, "seconds": 1.3631825819999999, "write": {"count": 10240, "p50_us": 3407, "p99_us": 5702}, "trial": 2, "mode": "native", "fold": false}
+{"phase": "batch", "rps": 941.7596340347078, "seconds": 10.873262805, "write": {"count": 10240, "p50_us": 28962, "p99_us": 67896}, "trial": 2, "mode": "stock", "fold": true}
+{"phase": "batch", "rps": 2779.0448877572267, "seconds": 3.68471918, "write": {"count": 10240, "p50_us": 8738, "p99_us": 19239}, "trial": 2, "mode": "worker-sqlite", "fold": true}
+{"phase": "batch", "rps": 6855.138928655538, "seconds": 1.493769872, "write": {"count": 10240, "p50_us": 3745, "p99_us": 8150}, "trial": 2, "mode": "worker", "fold": true}
+{"phase": "batch", "rps": 2892.6452527788306, "seconds": 3.540012378, "write": {"count": 10240, "p50_us": 7907, "p99_us": 16882}, "trial": 2, "mode": "sqlite", "fold": true}
+{"phase": "batch", "rps": 8392.35943074967, "seconds": 1.220157464, "write": {"count": 10240, "p50_us": 2928, "p99_us": 5360}, "trial": 2, "mode": "native", "fold": true}

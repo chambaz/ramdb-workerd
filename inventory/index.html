@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stockroom · Live inventory</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f6f1;color:#142e31;font:16px/1.5 system-ui,sans-serif}
+header,main{width:min(960px,92%);margin:auto}
+header,.row,footer,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding:26px 0;border-bottom:1px solid #d5dad3}
+strong{font-size:21px;letter-spacing:-.6px;display:flex;align-items:center;gap:10px}
+small,label,footer,#note{font-size:14px;color:#506467}
+h1,h2,p{margin:0}
+h1{font-size:clamp(30px,5vw,42px);letter-spacing:-1.7px;line-height:1.15;margin:40px 0 10px}
+p{color:#506467}
+article{border:1px solid #d5dad3;border-radius:18px;background:white;margin-top:25px;overflow:hidden}
+section,nav,footer{padding:22px 28px}
+nav,footer{background:#fcfcf9}
+nav{border-bottom:1px solid #e5e8e1}
+button,select{cursor:pointer;border-radius:9px;border:1px solid #cbd4cf;color:inherit;
+background:white;font:600 15px system-ui;padding:11px 16px;min-height:43px}
+select{margin-left:8px}
+button:hover,select:hover{border-color:#206655;background:#eef7ef}
+button:disabled{opacity:.5;cursor:default}
+.primary{color:white;background:#12654f;border-color:#12654f}
+.primary:hover{background:#084435}
+#offer{display:grid;grid-template-columns:1fr auto;align-items:center;gap:20px;padding-block:30px}
+#sku,output,.mono,#cells{font:500 13px ui-monospace,monospace;letter-spacing:.5px}
+output{color:#12654f}
+#count{font-size:54px;letter-spacing:-2px;line-height:1.25}
+#price{font-size:20px}
+#shelf{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;max-width:100%}
+#shelf svg{width:clamp(28px,5vw,62px);height:auto}
+#shelf .empty{opacity:.18;filter:grayscale(1)}
+.actions{border-top:1px solid #e5e8e1;display:flex;flex-wrap:wrap;gap:10px}
+h2{font-size:20px;letter-spacing:-.5px}
+#cells{display:grid;grid-template-columns:repeat(16,1fr);gap:6px;margin-top:20px}
+#cells span{background:#f0f2ef;color:#697977;border-radius:6px;display:grid;place-content:center;height:42px}
+#cells .ok{background:#c4efd7;color:#0b563b}
+#cells .no{background:#fee1d1;color:#913f13}
+#note{margin-top:14px}
+footer{border-top:1px dashed #cbd4cf}
+#error{color:#a43511;margin-top:16px}
+main{padding-bottom:40px}
+@media(max-width:760px){
+ #offer{grid-template-columns:1fr}#shelf svg{width:100%}#cells{grid-template-columns:repeat(8,1fr)}
+ section,nav,footer{padding:18px}header{padding:15px 0}h1{margin-top:24px}
+ button,select{font-size:14px;padding:9px 11px}.actions button{flex:auto}
+}
+</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="box" viewBox="0 0 64 64">
+<path fill="#eda257" d="M3 16 32 2 61 16V48L32 62 3 48Z"/>
+<path fill="#ffc781" d="M3 16 32 2 61 16 32 31Z"/>
+<path fill="#cb6937" d="M32 31 61 16V48L32 62Z"/>
+<path fill="#fff0c4" d="M14 11 22 7 51 21 43 25Z"/>
+<path fill="#f7c57a" d="M43 25 51 21V33L43 37Z"/>
+<path fill="#fff6de" d="M8 32 23 39V50L8 43Z"/>
+<path stroke="#68341e" stroke-width="1.4" d="M11 35v7m3-6v7m2-5v6m4-5v7"/>
+</symbol></defs></svg>
+<header><strong><svg width="34" height="34"><use href="#box"/></svg>Stockroom</strong><small>2,097,152 offers · Local inventory demo</small></header>
+<main>
+<h1>Who gets the last unit?</h1>
+<p>Find the lowest price in a sample of offers. Send 32 buyers to reserve one unit each.</p>
+<article>
+<nav><label>Compare<select id="size"><option value="1">1 offer</option><option selected value="128">128 offers</option><option value="1024">1,024 offers</option></select></label>
+<button id="search">Find lowest price ↗</button></nav>
+<section id="offer">
+<div><div id="sku">Checking stock…</div>
+<h2><span id="count">–</span> in stock</h2><div id="price"></div></div>
+<div id="shelf" aria-hidden="true"></div>
+</section>
+<section class="actions">
+<button class="primary" id="race">Send 32 buyers</button><button id="one">Reserve one</button>
+<button id="fill">Restock 16</button><button id="mix">Try a mixed batch</button>
+</section>
+</article>
+<article>
+<section>
+<div class="row"><h2>Receipts</h2><output id="summary" aria-live="polite">Waiting for requests</output></div>
+<div id="cells"></div>
+<div id="note">Each square is a buyer. Green means reserved. Orange means declined.</div>
+</section>
+<footer><span id="replayNote">Replay the same request IDs to check the results.</span><button id="replay" disabled>Replay requests</button></footer>
+</article>
+<p id="error" role="alert"></p>
+</main>
+<script>
+const el = id => document.getElementById(id);
+let item, last, busy = false, version = 0;
+async function post(route, body) {
+  const response = await fetch('/api/' + route, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+  });
+  if (!response.ok) throw Error('Request failed (HTTP ' + response.status + ')');
+  return response.json();
+}
+const quote = ids => post('quote', {ids, units:1});
+const reserve = ({sku, cents}, units) =>
+  ({id:crypto.randomUUID(), op:'reserve', sku, units, cents});
+const restock = ({sku}, units) =>
+  ({id:crypto.randomUUID(), op:'restock', sku, units});
+const submit = commands => post('changes', commands);
+function buttons() {
+  const pending = last && !last.results;
+  for (const id of ['one','race','fill','mix','search','replay','size']) {
+    el(id).disabled = busy || (id === 'replay' ? !last : !!pending || (!item && id !== 'search' && id !== 'size'));
+  }
+}
+function show() {
+  el('sku').textContent = 'SKU ' + String(item.sku).padStart(7,'0');
+  el('count').textContent = item.stock.toLocaleString();
+  el('price').textContent = '$' + (item.cents / 100).toFixed(2) + ' each';
+  el('shelf').innerHTML = Array.from({length:16}, (_,i) =>
+    '<svg viewBox="0 0 64 64" class="' + (i < item.stock ? '' : 'empty') + '"><use href="#box"/></svg>').join('');
+  el('shelf').title = 'First 16 units';
+}
+function receipts(results = []) {
+  el('cells').replaceChildren(...Array.from({length:results.length || 32}, (_,i) => {
+    const span = document.createElement('span'), r = results[i];
+    span.textContent = String(i+1).padStart(2,'0');
+    if (r) {
+      span.className = r.status === 'applied' ? 'ok' : 'no';
+      span.title = '#' + (i+1) + ' · ' + r.status + (r.remaining == null ? '' : ' · ' + r.remaining + ' left');
+      span.setAttribute('aria-label',span.title);
+    }
+    return span;
+  }));
+}
+async function refresh() {
+  const stamp = ++version;
+  const latest = await quote([item.sku]);
+  if (stamp === version) {
+    if (el('error').textContent.startsWith('Cannot refresh')) el('error').textContent = '';
+    item.stock = latest?.stock ?? 0;
+    show();
+  }
+}
+async function search() {
+  const ids = new Set();
+  while (ids.size < Number(el('size').value)) ids.add(Math.floor(Math.random()*2097152));
+  const found = await quote([...ids]);
+  if (!found) throw Error('No stock in this sample. Try another search.');
+  item = found;
+  last = null;
+  show();
+  receipts();
+  el('summary').textContent = 'Waiting for requests';
+  el('note').textContent = 'Each square is a buyer. Green means reserved. Orange means declined.';
+  el('replayNote').textContent = 'Replay the same request IDs to check the results.';
+}
+async function send() {
+  const {calls, results:previous} = last;
+  const mixed = calls[0].length === 4;
+  const delivery = calls[0][0].op === 'restock';
+  el('summary').textContent = 'Sending…';
+  receipts();
+  const replies = await Promise.allSettled(calls.map(submit));
+  if (replies.some(r => r.status === 'rejected')) {
+    el('summary').textContent = 'Incomplete replies';
+    throw Error('Replay these requests to recover missing replies.');
+  }
+  const results = replies.flatMap(r => r.value);
+  if (previous && JSON.stringify(previous) !== JSON.stringify(results)) throw Error('Replay mismatch');
+  last.results = results;
+  receipts(results);
+  const ok = results.filter(r => r.status === 'applied').length;
+  el('summary').textContent = ok + (delivery ? ' added' : ' reserved') + ' · ' + (results.length-ok) + ' declined';
+  el('note').textContent = (delivery ? '16 restocks in one request.' : calls.length + ' separate buyer request' + (calls.length===1?'':'s') + ' in buyer number order.') + ' Hover over a receipt for its result.';
+  if (mixed) {
+    el('summary').textContent = ok + ' applied · ' + (4-ok) + ' declined';
+    el('note').textContent = results.map((r,i) => ['+3','−2','−2','−1'][i] + ' → ' +
+      (r.remaining == null ? r.status : r.remaining + ' left')).join('  /  ');
+  }
+  el('replayNote').textContent = previous ? 'All replies matched the originals.' : 'Replay the same IDs, even after a server restart.';
+  await refresh();
+}
+function action(fn) {
+  return async () => {
+    if (busy) return;
+    busy = true;
+    version++;
+    buttons();
+    el('error').textContent = '';
+    try { await fn(); }
+    catch (error) { el('error').textContent = error.message; }
+    finally { busy=false; buttons(); }
+  };
+}
+for (const [id,count] of [['one',1],['race',32]]) {
+  el(id).onclick = action(() => {
+    last = {calls:Array.from({length:count}, () => [reserve(item, 1)])};
+    return send();
+  });
+}
+el('fill').onclick = action(() => {
+  last = {calls:[Array.from({length:16}, () => restock(item, 1))]};
+  return send();
+});
+el('mix').onclick = action(() => {
+  const batch = [restock(item, 3), reserve(item, 2), reserve(item, 2), reserve(item, 1)];
+  last = {calls:[batch]};
+  return send();
+});
+el('replay').onclick = action(send);
+el('search').onclick = action(search);
+el('search').click();
+setInterval(async () => {
+  if (!busy && item) {
+    try {await refresh();}
+    catch { if (!busy) el('error').textContent = 'Cannot refresh stock. Check the local server.'; }
+  }
+}, 2000);
+</script>
+</html>

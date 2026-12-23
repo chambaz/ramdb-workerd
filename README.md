@@ -44,6 +44,11 @@ const count = await counters.update("blue", draft => ++draft.count);
 can run twice if there's a version conflict. Keep the callback synchronous
 and only change the draft.
 
+For a different workload, try [live inventory](inventory/README.md).
+Compare 1,024 offers in one call, then send 32 buyers after the last
+16 units. This local example runs with native Rust, a Worker service
+binding or a SQLite Durable Object. It uses its own inventory API.
+
 ## Run the counter
 
 Use macOS or Linux with Node 22+, npm, Rust 1.96+ and a native build
