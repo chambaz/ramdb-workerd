@@ -3,8 +3,10 @@
 
 mod feed;
 mod local;
+mod procedure;
 pub use feed::{Feed, Report};
 pub use local::{Snapshot, View};
+pub use procedure::{Draft, Procedure, ProcedureStore, ProcedureView, Procedures};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::{mpsc, oneshot};

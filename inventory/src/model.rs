@@ -134,7 +134,7 @@ impl Request {
 #[serde(deny_unknown_fields)]
 pub struct Basket {
     pub id: String,
-    items: Vec<serde_json::Map<String, serde_json::Value>>,
+    pub(crate) items: Vec<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize)]

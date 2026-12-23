@@ -62,7 +62,7 @@ impl<T: Default + DeserializeOwned> Snapshot<T> {
     }
 }
 
-fn decode<T: DeserializeOwned + Default>(bytes: Option<Vec<u8>>) -> T {
+pub(super) fn decode<T: DeserializeOwned + Default>(bytes: Option<Vec<u8>>) -> T {
     bytes
         .map(|b| serde_json::from_slice(&b).unwrap())
         .unwrap_or_default()
@@ -127,9 +127,9 @@ where
         rows: impl IntoIterator<Item = (u32, T)>,
     ) -> ramdb::Result<(Self, View<T>)> {
         let mut store = Local::open(dir)?;
-        if store.db.get(feed::FORMAT).is_some() {
+        if store.db.get(feed::FORMAT).is_some() || store.db.get(procedure::FORMAT).is_some() {
             return Err(ramdb::Error::InvalidArgument(
-                "use Feed::open for this directory".into(),
+                "expected a dedicated table directory".into(),
             ));
         }
         if store.db.stats().current_lsn == 0 {
@@ -200,6 +200,12 @@ where
             .unwrap()
     }
     fn commit(&mut self, changed: bool) {
+        self.publish(changed)
+    }
+}
+
+impl Local {
+    pub(super) fn publish(&mut self, changed: bool) {
         if self
             .pending
             .as_ref()

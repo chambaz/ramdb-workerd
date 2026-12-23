@@ -1,3 +1,4 @@
+mod checkout;
 mod model;
 #[cfg(feature = "controls")]
 mod store;
@@ -131,18 +132,27 @@ fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert!(
         (4..=5).contains(&args.len()),
-        "inventory default|ramdb|sqlite DIRECTORY PORT [direct]"
+        "inventory default|ramdb|sqlite|checkout|checkout-sqlite DIRECTORY PORT [direct]"
     );
     let fold = match args.get(4).map(String::as_str) {
         None => true,
         Some("direct") => false,
         _ => panic!("expected direct"),
     };
-    let state = match args[1].as_str() {
-        "default" if fold => inventory(args[2].as_ref()),
+    let app = match args[1].as_str() {
+        mode @ ("checkout" | "checkout-sqlite") if fold => checkout::router(mode, args[2].as_ref()),
+        engine => inventory_router(engine, args[2].as_ref(), fold),
+    }
+    .layer(DefaultBodyLimit::max(65536));
+    serve(app, args[3].parse().unwrap());
+}
+
+fn inventory_router(engine: &str, root: &std::path::Path, fold: bool) -> Router {
+    let state = match engine {
+        "default" if fold => inventory(root),
         #[cfg(feature = "controls")]
         engine @ ("ramdb" | "sqlite") => {
-            let (owner, catalog) = store::open(engine, args[2].as_ref());
+            let (owner, catalog) = store::open(engine, root);
             let table = if fold {
                 Table::start(owner)
             } else {
@@ -155,23 +165,24 @@ fn main() {
         }
         _ => panic!("use default, or enable controls for ramdb, sqlite and direct"),
     };
-    let app = Router::new()
+    Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
         .route("/api/quote", post(quote))
         .route("/api/changes", post(changes))
         .route("/api/basket", post(basket))
-        .layer(DefaultBodyLimit::max(65536))
-        .with_state(state);
+        .with_state(state)
+}
+
+fn serve(app: Router, port: u16) {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            let listener =
-                tokio::net::TcpListener::bind(("127.0.0.1", args[3].parse::<u16>().unwrap()))
-                    .await
-                    .unwrap();
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .unwrap();
             println!("http://{}", listener.local_addr().unwrap());
             axum::serve(listener, app).await.unwrap()
         });

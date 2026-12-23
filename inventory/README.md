@@ -12,6 +12,10 @@ This is a local experiment with its own API. It uses the public RamDB
 crate and stock workerd. It doesn't use objectd, a bucket or the
 single-record callback SDK.
 
+For a cross-record rule, try [checkout](CHECKOUT.md). One order reserves
+the basket, spends the customer's store credit and earns loyalty points.
+Run it through the native Rust API with RamDB or SQLite.
+
 ## Try it
 
 From the repository root, use Python 3.11+ and Rust 1.96+ on macOS or

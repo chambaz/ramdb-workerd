@@ -1,0 +1,12 @@
+{"max_us": 1761, "orders": 262144, "p50_us": 420, "p99_us": 903, "rps": 70814.93354894515, "seconds": 3.701818061, "shared": false, "wins": 262144, "snapshots_after_phase": [2], "mode": "checkout", "trial": 1}
+{"max_us": 450497, "orders": 262144, "p50_us": 384, "p99_us": 1130, "rps": 65145.470169881155, "seconds": 4.02397894, "shared": true, "wins": 131072, "snapshots_after_phase": [21408], "mode": "checkout", "trial": 1}
+{"max_us": 26350, "orders": 262144, "p50_us": 1220, "p99_us": 8090, "rps": 16287.2879925667, "seconds": 16.095006125, "shared": false, "wins": 262144, "mode": "checkout-sqlite", "trial": 1}
+{"max_us": 9660, "orders": 262144, "p50_us": 909, "p99_us": 5559, "rps": 24926.063405779143, "seconds": 10.516863242, "shared": true, "wins": 131072, "mode": "checkout-sqlite", "trial": 1}
+{"max_us": 11337, "orders": 262144, "p50_us": 1192, "p99_us": 8278, "rps": 16518.88806019572, "seconds": 15.869349017, "shared": false, "wins": 262144, "mode": "checkout-sqlite", "trial": 2}
+{"max_us": 8459, "orders": 262144, "p50_us": 920, "p99_us": 5474, "rps": 24724.6929318443, "seconds": 10.602517925, "shared": true, "wins": 131072, "mode": "checkout-sqlite", "trial": 2}
+{"max_us": 1805, "orders": 262144, "p50_us": 411, "p99_us": 846, "rps": 72260.739986303, "seconds": 3.627751391, "shared": false, "wins": 262144, "snapshots_after_phase": [2], "mode": "checkout", "trial": 2}
+{"max_us": 382373, "orders": 262144, "p50_us": 376, "p99_us": 1128, "rps": 67842.82136099366, "seconds": 3.863990246, "shared": true, "wins": 131072, "snapshots_after_phase": [21099], "mode": "checkout", "trial": 2}
+{"max_us": 3835, "orders": 262144, "p50_us": 415, "p99_us": 852, "rps": 71543.79817841903, "seconds": 3.664105159, "shared": false, "wins": 262144, "snapshots_after_phase": [2], "mode": "checkout", "trial": 3}
+{"max_us": 432283, "orders": 262144, "p50_us": 426, "p99_us": 1508, "rps": 57356.04097235123, "seconds": 4.570468874, "shared": true, "wins": 131072, "snapshots_after_phase": [21077], "mode": "checkout", "trial": 3}
+{"max_us": 11121, "orders": 262144, "p50_us": 1181, "p99_us": 7801, "rps": 16791.936294963933, "seconds": 15.611302675, "shared": false, "wins": 262144, "mode": "checkout-sqlite", "trial": 3}
+{"max_us": 7910, "orders": 262144, "p50_us": 913, "p99_us": 5538, "rps": 24946.96081461079, "seconds": 10.508053544, "shared": true, "wins": 131072, "mode": "checkout-sqlite", "trial": 3}

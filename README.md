@@ -112,6 +112,9 @@ gets the same answer after a restart.
 For a [shopping basket](inventory/BASKETS.md), one order ID covers
 several items. If the last one is sold out, the first two stay in stock.
 Retry the same order after a restock and you get the original refusal.
+The [native checkout example](inventory/CHECKOUT.md) adds store credit
+and loyalty points. If the customer is short a cent, the whole basket
+stays in stock.
 
 You can [write the reservation rule in Rust](inventory/src/model.rs).
 The [typed operations prototype](ops/README.md) runs the rules in order,

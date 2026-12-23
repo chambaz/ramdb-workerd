@@ -121,7 +121,7 @@ Repeated keys see earlier changes in the order. If every edit returns
 `Set`, all records and one receipt commit together. The first `Keep`
 discards the order's changes and saves its zero-based position and reply.
 Use this only when `Keep` means rejection for your operation. Each rule
-can inspect its own record. There is no general predicate over the list.
+in `try_all` can inspect only its own record.
 
 The writer can still commit other orders in the same group. Retrying a
 declined order after a restock returns the original rejection. Reordering
@@ -135,9 +135,38 @@ same commit barrier for both. Existing single-command receipts still
 load. Older versions can't decode a basket receipt. Don't downgrade a
 directory once you start writing baskets.
 
+## Make one decision from several records
+
+When you need the basket total before you can debit the customer, implement
+[`Procedure`](src/procedure.rs) on the request. See the
+[checkout rule](../inventory/src/checkout/mod.rs) and [example](../inventory/CHECKOUT.md).
+
+```rust
+let (orders, reads) = Procedures::<Checkout>::open_seeded(directory, rows)?;
+let result = orders.submit(order_id, checkout).await?;
+let snapshot = reads.snapshot()?;
+```
+
+A committed ID replays its saved result. A crash before commit can
+let the rule run again. Inside `run`, use `draft.get(key)` and
+`draft.put(key, value)` in any order. A read sees the latest put in
+this call, then earlier successful calls in the group, then stored state.
+`Ok` keeps the writes. `Err` drops this call's writes. Both save the
+request and result. Retrying after a lost reply returns that result.
+Reusing the ID for a different request returns `Receipt::Conflict`.
+The committed snapshot can include later orders.
+
+Keep the rule short and deterministic. No external effects. Use independent
+values for state and include every input in equality. Keep the schema,
+default value and key mapping stable. Use a fresh directory per schema.
+The initial seed commits once even if empty. Keep each row and each
+request with its result within one RamDB item and validate before admission.
+IDs take 1–64 bytes and receipts stay indefinitely. A single writer
+runs these calls in order. Up to 32 calls can share a durable commit.
+
 ## Automatic disk snapshots
 
-`Table::open` and `Feed::open` now schedule full snapshots. You don't
+Local tables, feeds and procedures schedule full snapshots. You don't
 need a timer or a second database handle. A disk snapshot lets RamDB
 retire old WAL files and replay less data on restart. It includes the
 receipts. Use [ordered producers](#bound-receipts-for-ordered-producers)
