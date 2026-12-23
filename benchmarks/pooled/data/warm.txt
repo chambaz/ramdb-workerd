@@ -1,0 +1,6 @@
+3.54.1 journal_mode Text([119, 97, 108])
+3.54.1 synchronous Integer(2)
+3.54.1 mmap_size Integer(2147418112)
+3.54.1 page_size Integer(4096)
+3.54.1 wal_autocheckpoint Integer(1000)
+SQLite file bytes 2870530048

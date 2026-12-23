@@ -1,0 +1,15 @@
+ramdb verified 2097152 records after reopen
+3.54.1 journal_mode Text([119, 97, 108])
+3.54.1 synchronous Integer(2)
+3.54.1 mmap_size Integer(2147418112)
+3.54.1 page_size Integer(4096)
+3.54.1 wal_autocheckpoint Integer(1000)
+sqlite final checkpoint: 711 frames in 1.466163ms
+sqlite verified 2097152 records after reopen
+3.54.1 journal_mode Text([119, 97, 108])
+3.54.1 synchronous Integer(2)
+3.54.1 mmap_size Integer(2147418112)
+3.54.1 page_size Integer(4096)
+3.54.1 wal_autocheckpoint Integer(0)
+deferred final checkpoint: 423511 frames in 539.098016ms
+deferred verified 2097152 records after reopen

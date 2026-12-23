@@ -32,7 +32,8 @@ Pooling the keys made creation cheaper on stock workerd too.
 It also lets SQLite batch writes across keys. With added bucket latency,
 independently owned keys let stock workerd overlap more uploads. To
 test an engine advantage next, hold the pool count fixed and increase
-the live state and the size of each update.
+the live state and the size of each update. We tried that with
+[2,097,152 records per pool](../pooled/README.md).
 
 These are medians with 32 clients. We ran four paired warm trials and
 two paired creation trials. We ran the single-DO control separately

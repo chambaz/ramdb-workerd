@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -35,6 +36,13 @@ func proxy() {
 	go http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lock.Lock()
 		counts[r.Method]++
+		if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, ".snap") {
+			counts["snapshot_puts"]++
+			counts["snapshot_bytes"] += max(0, r.ContentLength)
+		}
+		if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/HEAD") {
+			counts["head_puts"]++
+		}
 		if r.ContentLength > 0 {
 			counts["upload"] += r.ContentLength
 		}

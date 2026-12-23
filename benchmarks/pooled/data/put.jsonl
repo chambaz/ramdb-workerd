@@ -1,0 +1,4 @@
+{"direct": true, "size": 706659072, "seconds": 2.3195948670618236, "s3": null}
+{"direct": false, "size": 706659072, "seconds": 2.396494902903214, "s3": {"PUT": 1, "snapshot_bytes": 706659072, "snapshot_puts": 1, "upload": 706659072}}
+{"direct": false, "size": 706659072, "seconds": 2.4122264550533146, "s3": {"PUT": 1, "snapshot_bytes": 706659072, "snapshot_puts": 1, "upload": 706659072}}
+{"direct": true, "size": 706659072, "seconds": 2.5584789311978966, "s3": null}

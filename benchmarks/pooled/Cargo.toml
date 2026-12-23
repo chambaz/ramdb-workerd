@@ -1,0 +1,16 @@
+[package]
+name = "pool-lab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ramdb = "=0.3.2"
+ramdb-archive = { git = "https://github.com/vmunix/ramdb-archiver", rev = "dd8f6b9da446c4e0efac0bc48f2cfda00c7c52dd" }
+rusqlite = "=0.44.0"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "net"] }
+
+# An assertion failure in any lane must stop the whole trial.
+[profile.release]
+panic = "abort"
