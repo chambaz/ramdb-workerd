@@ -19,22 +19,17 @@ type Action = "increment" | "decrement" | "assign" | "add" | "remove";
 type Kind<A> = A extends "assign" ? "integer" : A extends "add" | "remove" ? "set" : "counter";
 type Reason = "below_min" | "above_max" | "set_full" | "condition_failed";
 type Reply<A> = A extends "add" | "remove" ? { changed: boolean } : { value: number };
-// Check each options variant: keyof a union only includes shared properties.
-type GuardFailure<O> = O extends unknown
-  ? "where" extends keyof O
-    ? "condition_failed"
-    : never
-  : never;
-type Rejection<A, O> = A extends "decrement"
-  ? "below_min" | GuardFailure<O>
+// A guard can be present at runtime even if the options type only exposes id.
+type Rejection<A> = A extends "decrement"
+  ? "below_min" | "condition_failed"
   : A extends "increment"
     ? "above_max"
     : A extends "add"
       ? "set_full"
       : never;
-type Result<A, O> =
+type Result<A> =
   | ({ status: "applied" } & Reply<A>)
-  | { status: "rejected"; reason: Rejection<A, O> }
+  | { status: "rejected"; reason: Rejection<A> }
   | { status: "conflict" };
 
 type Guard<S extends Schema> = { where: One<S, "integer">; id?: never };
@@ -60,11 +55,11 @@ export type BoundStore<S extends Schema> = {
   };
   transaction<const E extends readonly Edit<S>[]>(id: string, edits: E): Promise<Decision<E>>;
 } & {
-  [A in Action]: <O extends Options<S, A>>(
+  [A in Action]: (
     key: number,
     change: One<S, Kind<A>>,
-    options: O,
-  ) => Promise<Result<A, O>>;
+    options: Options<S, A>,
+  ) => Promise<Result<A>>;
 };
 
 export interface TypedStore<S extends Schema> {
@@ -325,12 +320,12 @@ export function defineStore<const S extends Schema>(fields: S): TypedStore<S> {
   return {
     bind(binding: Binding) {
       function mutation<A extends Action>(kind: A) {
-        return async <O extends Options<S, A>>(
+        return async (
           key: number,
           change: One<S, Kind<A>>,
-          options: O,
+          options: Options<S, A>,
           ...extra: never[]
-        ): Promise<Result<A, O>> => {
+        ): Promise<Result<A>> => {
           check(!extra.length, "Unexpected mutation arguments");
           const id = options?.id;
           validateId(id);

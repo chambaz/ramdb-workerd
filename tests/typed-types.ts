@@ -36,15 +36,15 @@ const guarded = { id: "127", where: { price: 199 } };
 edit.decrement(1, { stock: 1 }, guarded);
 // @ts-expect-error increment has no guard
 db.increment(1, { stock: 1 }, guarded);
-const plain = await db.decrement(1, { stock: 1 }, opts);
-if (plain.status === "rejected") {
-  const reason: "below_min" = plain.reason;
-}
-declare const maybeGuarded: { id: string } | { id: string; where: { price: number } };
-const conditional = await db.decrement(1, { stock: 1 }, maybeGuarded);
+// TypeScript can infer just { id: string } even when the quote is present.
+const quoted = { ...opts, where: { price: 250 } };
+const options = dynamic ? quoted : opts;
+const conditional = await db.decrement(1, { stock: 1 }, options);
 if (conditional.status === "rejected") {
-  const reason: "below_min" | "condition_failed" = conditional.reason;
-  if (reason === "condition_failed") console.log("Price changed");
+  if (conditional.reason === "condition_failed") console.log("Price changed");
+  else {
+    const reason: "below_min" = conditional.reason;
+  }
 }
 const basket = await db.transaction("123", [
   edit.decrement(1, { stock: 1 }, { where: { price: 199 } }),
