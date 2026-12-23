@@ -120,13 +120,6 @@ async fn serve(
     mut owner: Command,
     host: &mut Supervisor,
 ) -> io::Result<()> {
-    let port = env::var("PORT").unwrap_or_else(|_| "8787".into());
-    let port = port
-        .parse::<u16>()
-        .ok()
-        .filter(|&n| n != 0)
-        .ok_or_else(|| io::Error::other("Invalid PORT"))?;
-    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let front = socket.with_file_name("http");
     let state = env::var_os("RAMDB_STATE_DIR")
         .map(PathBuf::from)
@@ -135,6 +128,9 @@ async fn serve(
         .recursive(true)
         .mode(0o700)
         .create(&state)?;
+    // Create state first, so even a relative or aliased state path beneath
+    // the proposed endpoint makes its exclusive reservation fail pre-claim.
+    let mut ingress = Ingress::reserve().await?;
     let lock = host.state_lock.insert(fs::File::open(&state)?);
     lock.try_lock()
         .map_err(|e| io::Error::other(format!("Cannot lock local state directory: {e}")))?;
@@ -154,8 +150,13 @@ async fn serve(
     let (control, child_fd) = StdStream::pair()?;
     control.set_nonblocking(true)?;
     let mut events = BufReader::new(UnixStream::from_std(control)?).lines();
+    let mut engine = Command::new(root.join("workerd"));
+    if matches!(ingress, Ingress::Direct(_)) {
+        tie_to_launcher(&mut engine);
+        tie_to_launcher(&mut owner);
+    }
     let worker = host.web.insert(
-        Command::new(root.join("workerd"))
+        engine
             .env_clear()
             .args(["serve", "-b"])
             .arg(root.join("app.bin"))
@@ -170,6 +171,9 @@ async fn serve(
             .kill_on_drop(true)
             .spawn()?,
     );
+    // Command retains the child's end of the control channel after spawn.
+    // Close our copy so a module load failure yields EOF before the claim.
+    drop(engine);
     let line = events
         .next_line()
         .await?
@@ -186,8 +190,23 @@ async fn serve(
             return Err(io::Error::other("objectd exited before activation"));
         }
     }
+    // workerd has loaded, and the exact bucket claim succeeded. No public
+    // HTTP endpoint can forward a request before this point.
+    let listener = match &mut ingress {
+        Ingress::Direct(endpoint) => {
+            std::os::unix::fs::symlink(&front, &endpoint.socket)?;
+            endpoint.published = true;
+            host.listening = true;
+            println!("Listening on unix:{}", endpoint.socket.display());
+            return tokio::select! {
+                status = worker.wait() => Err(io::Error::other(format!("workerd exited: {}", status?))),
+                status = store.wait() => Err(io::Error::other(format!("objectd exited: {}", status?))),
+            };
+        }
+        Ingress::Relay(listener) => listener,
+    };
     host.listening = true;
-    println!("Listening on http://127.0.0.1:{port}");
+    println!("Listening on http://{}", listener.local_addr()?);
     // Each active connection holds two sockets. Leave excess clients queued
     // on the listener rather than consuming the owner's file descriptor budget.
     let mut connections = tokio::task::JoinSet::new();
@@ -212,4 +231,81 @@ async fn serve(
             }
         }
     }
+}
+
+// Reserve an entire private directory. Two launchers cannot both proceed
+// to a claim for this endpoint, and we never replace an existing pathname.
+struct Endpoint {
+    socket: PathBuf,
+    published: bool,
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if self.published {
+            let _ = fs::remove_file(&self.socket);
+        }
+        let _ = fs::remove_dir(self.socket.parent().unwrap());
+    }
+}
+
+enum Ingress {
+    Relay(TcpListener),
+    Direct(Endpoint),
+}
+
+impl Ingress {
+    async fn reserve() -> io::Result<Self> {
+        if let Some(dir) = env::var_os("RAMDB_HTTP_DIR") {
+            if !cfg!(target_os = "linux") {
+                return Err(io::Error::other("RAMDB_HTTP_DIR requires Linux"));
+            }
+            if env::var_os("PORT").is_some() {
+                return Err(io::Error::other("Set PORT or RAMDB_HTTP_DIR, not both"));
+            }
+            let dir = PathBuf::from(dir);
+            if !dir.is_absolute() {
+                return Err(io::Error::other("Use an absolute RAMDB_HTTP_DIR"));
+            }
+            let socket = dir.join("http.sock");
+            std::os::unix::net::SocketAddr::from_pathname(&socket)?;
+            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            return Ok(Self::Direct(Endpoint {
+                socket,
+                published: false,
+            }));
+        }
+        let port = env::var("PORT").unwrap_or_else(|_| "8787".into());
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|&n| n != 0)
+            .ok_or_else(|| io::Error::other("Invalid PORT"))?;
+        Ok(Self::Relay(TcpListener::bind(("127.0.0.1", port)).await?))
+    }
+}
+
+// An ungated orphan could keep serving the published Unix socket after a
+// launcher SIGKILL. Register before exec and cover death before registration.
+#[cfg(target_os = "linux")]
+fn tie_to_launcher(command: &mut Command) {
+    let parent = std::process::id();
+    // SAFETY: the child only calls Linux prctl/getppid and constructs errors
+    // from errno; no allocation, logging, or locks between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() as u32 != parent {
+                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tie_to_launcher(_: &mut Command) {
+    unreachable!()
 }

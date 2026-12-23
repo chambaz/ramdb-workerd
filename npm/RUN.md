@@ -37,3 +37,24 @@ alarms can run before the bucket claim.
 
 Includes stock Cloudflare workerd and ramdb-workerd under Apache-2.0.
 The compiled Worker contains application code and configured public vars.
+
+## Linux reverse proxy
+
+For an HTTP proxy running under the same account on this host, unset
+`PORT` and set `RAMDB_HTTP_DIR` to a new absolute directory under a
+private runtime directory, separate from state. For example, use
+`RAMDB_HTTP_DIR=/run/kudos/blue` if the service owns `/run/kudos`.
+The launcher creates `blue` with mode 0700. It publishes
+`/run/kudos/blue/http.sock` only after the bucket confirms ownership.
+The proxy follows a symlink to the private socket in /tmp. It must
+share the launcher's /tmp namespace. Separate private /tmp mounts will
+break the link. The proxy talks directly to stock workerd. There is no
+TCP listener.
+Before readiness a connection to this name fails immediately.
+
+Use one new directory per instance. Configure connection limits and
+idle timeouts in the proxy. Switch the upstream after readiness and
+drain old connections, including keep-alive sessions. The 96-connection
+limit above applies only to the TCP relay. A clean shutdown removes
+the endpoint. After an abrupt stop check that both children exited
+before removing a stale endpoint directory or restoring traffic.

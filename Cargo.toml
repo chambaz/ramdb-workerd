@@ -21,7 +21,7 @@ path = "runtime/src/run.rs"
 required-features = ["launcher"]
 
 [features]
-launcher = ["dep:tempfile", "tokio/process", "tokio/signal", "tokio/io-util", "tokio/macros"]
+launcher = ["dep:tempfile", "dep:libc", "tokio/process", "tokio/signal", "tokio/io-util", "tokio/macros"]
 s3 = ["ramdb-archive/s3"]
 
 [dependencies]
@@ -32,6 +32,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

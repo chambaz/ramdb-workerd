@@ -18,7 +18,7 @@ From your project root install the supplied tarball. Keep it with your
 project if you need to reinstall from the lockfile.
 
 ```sh
-npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.4.tgz
+npm install --ignore-scripts ./ramdb-workerd-0.1.0-preview.5.tgz
 ```
 
 Keep your existing routes. Import `objects` and add a branch to your fetch
@@ -157,7 +157,10 @@ Wait for `Listening on` and verify a known record before routing traffic.
 Use [the release instructions](RUN.md) for a new empty bucket, local
 SQLite state, changing owners and restarting. Each successful start
 advances ownership. Never put a fixed position in a restart loop.
-The launcher binds to loopback. You supply external routing and TLS.
+The launcher binds to loopback by default. You supply routing and TLS.
+On Linux, a reverse proxy running as the same user and sharing /tmp can
+[connect directly to workerd](RUN.md#linux-reverse-proxy) after activation.
+Set `RAMDB_HTTP_DIR` instead of `PORT` to skip the launcher's HTTP relay.
 If the launcher itself dies abruptly, stop any surviving child processes.
 An interrupted release may leave a `.ramdb-cache-*` directory in its state
 directory. Check disk usage and remove only abandoned restore caches

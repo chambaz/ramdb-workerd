@@ -90,8 +90,11 @@ Worker with only `STORE`, pass an entry file instead, for example
 
 To run on another machine, [build a release](npm/README.md#build-a-release)
 with `npx ramdb-workerd build --target linux-x64`. Copy the archive to
-the host. It includes the Worker, stock workerd, the storage process
-and a native launcher. Only `STORE` moves through the bucket. SQLite
+a Linux VM near your bucket. The archive includes the Worker, stock
+workerd, the storage process and a native launcher. Run it behind
+your HTTPS proxy on loopback or use a [local Unix socket](npm/RUN.md#linux-reverse-proxy).
+The socket [saves launcher CPU](benchmarks/relay/README.md) on a busy host.
+Only `STORE` moves through the bucket. SQLite
 Durable Objects keep their data on each host. See the
 [deployment trial](npm/RELEASE.md) for limits and test results.
 
@@ -110,7 +113,7 @@ npm run test:deploy
 npm run test:build
 ```
 
-Copy `dist/ramdb-workerd-0.1.0-preview.4.tgz` into the app. Only the
+Copy `dist/ramdb-workerd-0.1.0-preview.5.tgz` into the app. Only the
 person building the package needs Rust. See the [package trial](npm/TRIAL.md)
 for local install and recovery checks, and the [Wrangler trial](npm/WRANGLER.md)
 for existing bindings.

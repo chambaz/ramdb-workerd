@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { available } from "../tools/hosts.mjs";
 
-const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.4.tgz");
+const tarball = resolve(process.argv[2] ?? "dist/ramdb-workerd-0.1.0-preview.5.tgz");
 const root = mkdtempSync("/tmp/wrangler check-");
 const write = (name, text) => writeFileSync(join(root, name), text);
 const cli = join(root, "node_modules/.bin/ramdb-workerd");
